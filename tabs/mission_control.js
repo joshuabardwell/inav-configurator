@@ -107,9 +107,15 @@ import { TurnMode, routeTurnSweeps, turnGround } from './../js/mission_turn.js';
 import { missionFromXml, missionToXml, parseMissionXml } from './../js/mission_file.js';
 import { altitudeOnDatumCm, landingApproachOnDatum } from './../js/mission_datum.js';
 import {
+    altitudeAfterMoveCm, altitudeFromClearanceCm, carriesSpeed, deleteCheck, dropWithAttached, isBitSet,
+    keepAboveGround, newWaypointFields, optionP1FromField, optionP2FromField, optionRowDefaults,
+    parametersAfterTypeChange, parseTypedNumber, pointParameterFromText, setBit, switchDatum, usesSeaLevel,
+    writeDefaults, writeSpeed
+} from './../js/mission_edit.js';
+import {
     analyseTerrainRoute, sortTerrainCheck, terrainCheckPoints, terrainLegsOf, terrainRoute
 } from './../js/mission_terrain_route.js';
-import { minAglInRange, terrainModeRefusal } from './../js/mission_terrain_edit.js';
+import { minAglInRange, p3AfterTypeChange, terrainModeRefusal } from './../js/mission_terrain_edit.js';
 import { queryTerrainHeights, queryTerrainStatus } from './../js/terrainMsp';
 import { fromDisplayUnits, getUnitDisplayName, getUnitMultiplier, toDisplayUnits, toFieldText } from './../js/unitConversion';
 import {
@@ -201,12 +207,14 @@ function altitudeFromDisplay(value) {
     return fromDisplayUnits(value, MISSION_UNIT_ALT);
 }
 
+/* The conversion of a typed value from the display unit into a firmware unit, or null for none. */
+function toFirmwareUnits(unit, precision = 0) {
+    return unit ? value => fromDisplayUnits(value, unit, precision) : null;
+}
+
 /* A typed value in firmware units, or null when it is no number: NaN would be uploaded as 0. */
 function parseFieldValue(text, unit, precision = 0) {
-    const typed = String(text ?? '').trim().replace(',', '.');
-    const value = Number(typed);
-    if (typed === '' || !Number.isFinite(value)) return null;
-    return unit ? fromDisplayUnits(value, unit, precision) : value;
+    return parseTypedNumber(text, toFirmwareUnits(unit, precision));
 }
 
 /*
@@ -246,11 +254,6 @@ function parameterLabel(action, parameterKey) {
 function parameterToDisplay(action, parameterKey, value) {
     const unit = parameterUnit(action, parameterKey);
     return unit ? toFieldText(value, unit) : value;
-}
-
-/* Waypoint parameter back in firmware units. */
-function parameterFromDisplay(action, parameterKey, value) {
-    return parseFieldValue(value, parameterUnit(action, parameterKey));
 }
 
 /* Total mission length, always shown with the unit it is expressed in. */
@@ -850,26 +853,6 @@ function wpListLabel(wp) {
     const altitude = converted.multiplier === 1 ? convertCentimetersToMeters(wp.getAlt()) + ' m'
         : altitudeToDisplay(wp.getAlt()) + ' ' + converted.displayName;
     return (wp.getLayerNumber() + 1) + ' \u00b7 ' + type + ' \u00b7 ' + altitude;
-}
-
-/* Below the ground it flies over means straight into the terrain. The terrain is the
-   true ground; the conversion datum stands in when only the reference moved on a known
-   home, and without either there is nothing to judge against. */
-function endsBelowGround(wp, index, plan) {
-    // A point of interest marks a place on the ground for the camera to look at; the
-    // aircraft never flies to it, and the save leaves its altitude alone.
-    if (wp.getAction() == MWNP.WPTYPE.SET_POI) return false;
-
-    let groundCm = null;
-    if (plan.terrainCm) {
-        groundCm = plan.terrainCm[index];
-    } else if (plan.homeCm !== null) {
-        groundCm = plan.homeCm;
-    }
-    if (groundCm === null) return false;
-
-    const wpAbsolute = missionControlTab.isBitSet(wp.getP3(), MWNP.P3.ALT_TYPE);
-    return (wpAbsolute ? wp.getAlt() - groundCm : wp.getAlt()) < 0;
 }
 
 /* Without a unit system the defaults hold cm and cm/s, so metres and km/h stay alongside. */
@@ -5190,10 +5173,7 @@ function iconKey(filename) {
        that was last saved instead, so the switch survives until there is a waypoint and
        the first one placed adopts it. */
     function missionUsesSeaLevel() {
-        const waypoints = wpListSelectableWaypoints();
-        if (!waypoints.length) return seaLevelSwitchOnOpen;
-
-        return missionControlTab.isBitSet(waypoints[0].getP3(), MWNP.P3.ALT_TYPE);
+        return usesSeaLevel(wpListSelectableWaypoints(), seaLevelSwitchOnOpen);
     }
 
     function refreshSeaLevelSwitch() {
@@ -5205,30 +5185,37 @@ function iconKey(filename) {
     /* A new waypoint is built from the default altitude, which is a height above the
        ground. Dropped into a mission that reads its altitudes from sea level it would
        keep that number and sit hundreds of metres below the rest of the route, so it
-       joins on the mission's own reference instead. */
-    async function adoptMissionAltitudeReference(waypoint, knownElevation) {
-        if (!missionUsesSeaLevel()) return;
+       joins on the mission's own reference instead. With home known when the ground
+       was looked up (elevationAtHome), a default altitude under the ground is raised
+       first. */
+    async function adoptMissionAltitudeReference(waypoint, knownElevation, elevationAtHome = null) {
+        const seaLevel = missionUsesSeaLevel();
 
         // Adding the waypoint must never hinge on the elevation service: with no answer
         // it joins on the relative reference, which the log says out loud.
-        let elevation = knownElevation === undefined ? Number.NaN : Number(knownElevation);
-        if (Number.isNaN(elevation)) {
+        let elevation = knownElevation;
+        if (seaLevel && Number.isNaN(knownElevation === undefined ? Number.NaN : Number(knownElevation))) {
             // The caller may already have looked this terrain up, and every lookup waits
             // its turn at the elevation service's one-per-second gate.
+            elevation = Number.NaN;
             try {
                 elevation = Number(await waypoint.getElevation(globalSettings));
             } catch (error) {
                 console.warn('elevation lookup failed:', error.message);
             }
         }
-        if (Number.isNaN(elevation)) {
-            GUI.log(i18n.getMessage('missionApplyNoElevation'));
-            return;
-        }
 
-        rememberTerrain(waypoint, elevation);
-        waypoint.setP3(missionControlTab.setBit(waypoint.getP3(), MWNP.P3.ALT_TYPE, true));
-        waypoint.setAlt(Math.round(Number(settings.alt) + elevation * 100));
+        const fields = newWaypointFields({ defaultAltCm: settings.alt, defaultSpeedCms: settings.speed,
+            elevationM: elevation, homeElevationM: elevationAtHome, seaLevel, fallbackClearanceCm: shownClearanceCm() });
+        if (fields.check) showAltitudeCheck(fields.check.altCm, fields.check.clearanceM);
+        if (fields.noElevation) GUI.log(i18n.getMessage('missionApplyNoElevation'));
+        // The waypoint was built with the default altitude and speed, so only a raise or
+        // a change of datum is written.
+        if (fields.check || fields.seaLevel) waypoint.setAlt(fields.altCm);
+        if (fields.seaLevel) {
+            rememberTerrain(waypoint, elevation);
+            waypoint.setP3(fields.p3);
+        }
     }
 
     /* Dragging a waypoint, adding one or loading a mission can change what the mission
@@ -5302,11 +5289,7 @@ function iconKey(filename) {
 
     function applySpeedToWaypoints(waypoints) {
         waypoints.forEach(function (wp) {
-            if (wp.getAction() == MWNP.WPTYPE.WAYPOINT) {
-                wp.setP1(settings.speed);
-            } else if (wp.getAction() == MWNP.WPTYPE.POSHOLD_TIME) {
-                wp.setP2(settings.speed);
-            }
+            writeSpeed(wp, settings.speed);
             mission.updateWaypoint(wp);
         });
     }
@@ -5315,7 +5298,7 @@ function iconKey(filename) {
        own speed, so counting it would claim the default reached more points than it did. */
     function countSpeedWaypoints(waypoints) {
         return waypoints.filter(function (wp) {
-            return wp.getAction() == MWNP.WPTYPE.WAYPOINT || wp.getAction() == MWNP.WPTYPE.POSHOLD_TIME;
+            return carriesSpeed(wp.getAction());
         }).length;
     }
 
@@ -5351,33 +5334,12 @@ function iconKey(filename) {
     /* Writes one waypoint and reports whether it ended up under the ground. Altitudes
        are read on the waypoint's own datum, since a mission can carry mixed references
        set per waypoint in the point editor. */
-    function writeSpeedToWaypoint(wp) {
-        if (wp.getAction() == MWNP.WPTYPE.WAYPOINT) {
-            wp.setP1(settings.speed);
-        } else if (wp.getAction() == MWNP.WPTYPE.POSHOLD_TIME) {
-            wp.setP2(settings.speed);
-        }
-    }
-
     function writeDefaultsToWaypoint(wp, index, plan) {
-        if (plan.switchMoved && missionControlTab.isBitSet(wp.getP3(), MWNP.P3.ALT_TYPE) != plan.toAbsolute) {
-            // Waypoint relative altitude is measured from home, never local terrain.
-            const conversionCm = plan.homeCm;
-            wp.setP3(missionControlTab.setBit(wp.getP3(), MWNP.P3.ALT_TYPE, plan.toAbsolute));
-            wp.setAlt(Math.round(wp.getAlt() + (plan.toAbsolute ? conversionCm : -conversionCm)));
-            if (plan.terrainCm) convertLandingApproach(wp, plan.toAbsolute, plan.terrainCm[index]);
-        }
-
-        // A POI's altitude is not flown, so the default is not forced onto it. On sea
-        // level the default measures from the terrain under this waypoint.
-        if (plan.applyAlt && wp.getAction() != MWNP.WPTYPE.SET_POI) {
-            const wpAbsolute = missionControlTab.isBitSet(wp.getP3(), MWNP.P3.ALT_TYPE);
-            wp.setAlt(wpAbsolute ? Math.round(plan.terrainCm[index] + settings.alt) : settings.alt);
-        }
-        if (plan.speedChanged) writeSpeedToWaypoint(wp);
+        const written = writeDefaults(wp, index, plan, settings);
+        if (written.datumMoved && plan.terrainCm) convertLandingApproach(wp, plan.toAbsolute, plan.terrainCm[index]);
         mission.updateWaypoint(wp);
 
-        return endsBelowGround(wp, index, plan);
+        return written.belowGround;
     }
 
     /* Fetches the ground levels the requested changes need. Two different grounds serve
@@ -5460,7 +5422,7 @@ function iconKey(filename) {
             return;
         }
         // Neither write path below applies the default speed to a LAND waypoint
-        // (see applySpeedToWaypoints / writeSpeedToWaypoint) - a landing usually
+        // (see applySpeedToWaypoints / writeSpeed) - a landing usually
         // needs its own speed, not cruise speed.
         const hasLandWaypoint = waypoints.some((wp) => wp.getAction() == MWNP.WPTYPE.LAND);
 
@@ -5629,9 +5591,8 @@ function iconKey(filename) {
         }
         rememberTerrain(wp, elevationAtWP);
 
-        if (groundBeforeCm !== undefined && missionControlTab.isBitSet(wp.getP3(), MWNP.P3.ALT_TYPE)) {
-            wp.setAlt(Math.round(elevationAtWP * 100 + (wp.getAlt() - groundBeforeCm)));
-        }
+        wp.setAlt(altitudeAfterMoveCm(wp.getAlt(), missionControlTab.isBitSet(wp.getP3(), MWNP.P3.ALT_TYPE),
+            groundBeforeCm, elevationAtWP));
         wp.setAlt(checkAltElevSanity(false, wp.getAlt(), elevationAtWP, wp.getP3()));
 
         settleLandingApproach(wp, elevationAtWP);
@@ -5831,14 +5792,10 @@ function iconKey(filename) {
 
             $row.find(".waypointOptions-action").val(waypointOptions.indexOf(MWNP.WPTYPE.REV[element.getAction()])).on('change', function () {
                 element.setAction(MWNP.WPTYPE[waypointOptions[$(this).val()]]);
-                let P1Value = 0;
-                if (waypointOptions[$(this).val()] == "JUMP") {
-                    P1Value = 1;
-                } else if (waypointOptions[$(this).val()] == "RTH" && !isOffline) {
-                    if (FC.isMultirotor()) P1Value = 1;
-                }
-                $row.find(".waypointOptions-p1").val(P1Value);
-                element.setP1(P1Value);
+                const optionDefaults = optionRowDefaults(mission, element.getAction(),
+                    { multirotor: !isOffline && FC.isMultirotor(), offline: isOffline });
+                $row.find(".waypointOptions-p1").val(optionDefaults.shown);
+                element.setP1(optionDefaults.p1);
 
                 for (var i = 1; i <= 3; i++) {
                     if (dictOfLabelParameterPoint[element.getAction()]['parameter'+String(i)] != '') {
@@ -5858,48 +5815,28 @@ function iconKey(filename) {
             $row.find(".waypointOptions-number").text(element.getAttachedNumber()+1);
 
             $row.find(".waypointOptions-p1").val((MWNP.WPTYPE.REV[element.getAction()] == "JUMP" ? mission.convertWaypointToJumpNumber(element.getP1()) + 1 : element.getP1())).on('change', function () {
-                if (MWNP.WPTYPE.REV[element.getAction()] == "SET_HEAD") {
-                    if ($(this).val() >= 360 || ($(this).val() < 0 && $(this).val() != -1))
-                    {
-                      $(this).val(-1);
-                      dialog.alert(i18n.getMessage('MissionPlannerHeadSettingsCheck'));
+                const checked = optionP1FromField(mission, element.getAction(), $(this).val(), element.getP1());
+                if (checked.refusal) {
+                    $(this).val(checked.shown);
+                    if (checked.refusal == 'MissionPlannerJumpSettingsCheck') {
+                        GUI.alert(i18n.getMessage(checked.refusal));
+                    } else {
+                        dialog.alert(i18n.getMessage(checked.refusal));
                     }
                 }
-                else if (MWNP.WPTYPE.REV[element.getAction()] == "RTH") {
-                    if ($(this).val() != 0 && $(this).val() != 1)
-                    {
-                      $(this).val(0);
-                      dialog.alert(i18n.getMessage('MissionPlannerRTHSettingsCheck'));
-                    }
-                }
-                else if (MWNP.WPTYPE.REV[element.getAction()] == "JUMP") {
-                    if ($(this).val() > mission.getNonAttachedList().length || $(this).val() < 1)
-                    {
-                      $(this).val(1);
-                      GUI.alert(i18n.getMessage('MissionPlannerJumpSettingsCheck'));
-                    }
-                    else if (mission.getPoiList().length != 0 && mission.getPoiList()) {
-                        if (mission.getPoiList().includes(mission.convertJumpNumberToWaypoint(Number($(this).val())-1))) {
-                            $(this).val(1);
-                            dialog.alert(i18n.getMessage('MissionPlannerJump3SettingsCheck'));
-                        }
-                    }
-                }
-                element.setP1((MWNP.WPTYPE.REV[element.getAction()] == "JUMP" ? mission.convertJumpNumberToWaypoint(Number($(this).val())-1) : Number($(this).val())));
+                element.setP1(checked.p1);
                 mission.updateWaypoint(element);
                 cleanLines();
                 redrawLayer();
             });
 
             $row.find(".waypointOptions-p2").val(element.getP2()).on('change', function () {
-                if (MWNP.WPTYPE.REV[element.getAction()] == "JUMP") {
-                    if ($(this).val() > 10 || ($(this).val() < 0 && $(this).val() != -1))
-                    {
-                      $(this).val(0);
-                      dialog.alert(i18n.getMessage('MissionPlannerJump2SettingsCheck'));
-                    }
+                const checked = optionP2FromField(element.getAction(), $(this).val());
+                if (checked.refusal) {
+                    $(this).val(checked.shown);
+                    dialog.alert(i18n.getMessage(checked.refusal));
                 }
-                element.setP2(Number($(this).val()));
+                element.setP2(checked.p2);
                 mission.updateWaypoint(element);
                 cleanLines();
                 redrawLayer();
@@ -6606,18 +6543,19 @@ function iconKey(filename) {
                     tempWp.setMultiMissionIdx(mission.getWaypoint(0).getMultiMissionIdx());
 
                     let elevationAtWP;
+                    let elevationAtHome = null;
                     if (homeMarkers.length && HOME.getAlt() != "N/A") {
                         // Placing a waypoint must not hinge on the elevation service; with
                         // no answer it keeps the default altitude.
                         try {
                             elevationAtWP = await tempWp.getElevation(globalSettings);
-                            tempWp.setAlt(checkAltElevSanity(false, settings.alt, elevationAtWP, false));
+                            elevationAtHome = knownHomeElevation();
                         } catch (error) {
                             console.warn('elevation lookup failed:', error.message);
                             elevationAtWP = undefined;
                         }
                     }
-                    await adoptMissionAltitudeReference(tempWp, elevationAtWP);
+                    await adoptMissionAltitudeReference(tempWp, elevationAtWP, elevationAtHome);
                     if (collectionChangedSince(snapshot)) {
                         GUI.log(i18n.getMessage('missionApplyMissionChanged'));
                         return;
@@ -6681,18 +6619,19 @@ function iconKey(filename) {
                     }
 
                     let elevationAtWP;
+                    let elevationAtHome = null;
                     if (homeMarkers.length && HOME.getAlt() != "N/A") {
                         // Placing a waypoint must not hinge on the elevation service; with
                         // no answer it keeps the default altitude.
                         try {
                             elevationAtWP = await tempWp.getElevation(globalSettings);
-                            tempWp.setAlt(checkAltElevSanity(false, settings.alt, elevationAtWP, false));
+                            elevationAtHome = knownHomeElevation();
                         } catch (error) {
                             console.warn('elevation lookup failed:', error.message);
                             elevationAtWP = undefined;
                         }
                     }
-                    await adoptMissionAltitudeReference(tempWp, elevationAtWP);
+                    await adoptMissionAltitudeReference(tempWp, elevationAtWP, elevationAtHome);
                     if (collectionChangedSince(snapshot)) {
                         GUI.log(i18n.getMessage('missionApplyMissionChanged'));
                         return;
@@ -6802,11 +6741,12 @@ function iconKey(filename) {
                     $('#wpFwLanding').fadeOut(300);
                 }
 
+                const previousAction = selectedMarker.getAction();
                 selectedMarker.setAction(Number($('#pointType').val()));
-                if ([MWNP.WPTYPE.SET_POI,MWNP.WPTYPE.POSHOLD_TIME,MWNP.WPTYPE.LAND].includes(selectedMarker.getAction())) {
-                    selectedMarker.setP1(0.0);
-                    selectedMarker.setP2(0.0);
-                }
+                const parameters = parametersAfterTypeChange(previousAction, selectedMarker.getAction(),
+                    selectedMarker.getP1(), selectedMarker.getP2());
+                selectedMarker.setP1(parameters.p1);
+                selectedMarker.setP2(parameters.p2);
                 for (var j in dictOfLabelParameterPoint[selectedMarker.getAction()]) {
                     if (dictOfLabelParameterPoint[selectedMarker.getAction()][j] != '') {
                         $('#pointP'+String(j).slice(-1)+'class').fadeIn(300);
@@ -6817,9 +6757,7 @@ function iconKey(filename) {
                 $('#pointP1').val(parameterToDisplay(selectedMarker.getAction(), 'parameter1', selectedMarker.getP1()));
                 $('#pointP2').val(parameterToDisplay(selectedMarker.getAction(), 'parameter2', selectedMarker.getP2()));
                 // Terrain options only mean something on a waypoint the aircraft flies to.
-                if (!supportsTerrainOptions(selectedMarker.getAction())) {
-                    selectedMarker.setP3(clearTerrainBits(selectedMarker.getP3()));
-                }
+                selectedMarker.setP3(p3AfterTypeChange(selectedMarker.getAction(), selectedMarker.getP3()));
                 syncTerrainControls(selectedMarker);
                 mission.updateWaypoint(selectedMarker);
                 mission.update(singleMissionActive());
@@ -6923,12 +6861,8 @@ function iconKey(filename) {
         $('#pointP1').on('change', function (event) {
             if (selectedMarker) {
                 const action = selectedMarker.getAction();
-                let p1 = parameterFromDisplay(action, 'parameter1', $('#pointP1').val());
-                if (p1 === null) {
-                    p1 = selectedMarker.getP1();
-                } else if (action != MWNP.WPTYPE.SET_HEAD) {
-                    p1 = Math.abs(p1);
-                }
+                const p1 = pointParameterFromText(action, 'parameter1', $('#pointP1').val(), selectedMarker.getP1(),
+                    toFirmwareUnits(parameterUnit(action, 'parameter1')));
                 $('#pointP1').val(parameterToDisplay(action, 'parameter1', p1));
                 selectedMarker.setP1(p1);
                 mission.updateWaypoint(selectedMarker);
@@ -6940,12 +6874,8 @@ function iconKey(filename) {
         $('#pointP2').on('change', function (event) {
             if (selectedMarker) {
                 const action = selectedMarker.getAction();
-                let p2 = parameterFromDisplay(action, 'parameter2', $('#pointP2').val());
-                if (p2 === null) {
-                    p2 = selectedMarker.getP2();
-                } else if (action == MWNP.WPTYPE.POSHOLD_TIME) {
-                    p2 = Math.abs(p2);
-                }
+                const p2 = pointParameterFromText(action, 'parameter2', $('#pointP2').val(), selectedMarker.getP2(),
+                    toFirmwareUnits(parameterUnit(action, 'parameter2')));
                 $('#pointP2').val(parameterToDisplay(action, 'parameter2', p2));
                 selectedMarker.setP2(p2);
                 mission.updateWaypoint(selectedMarker);
@@ -6994,15 +6924,20 @@ function iconKey(filename) {
                     showElevationSource(wp);
                     rememberTerrain(wp, elevationAtWP);
 
-                    if (P3Value != selectedMarker.getP3()) {
-                        selectedMarker.setP3(P3Value);
-
-                        let groundClearance = 100 * Number($('#groundClearanceValueAtWP').val());
-                        if (isNaN(groundClearance)) {
-                            groundClearance = settings.alt; // use default altitude if no current ground clearance
-                        }
-
-                        selectedMarker.setAlt(altitudeOnDatumCm($('#pointP3Alt').prop("checked"), groundClearance, elevationAtWP, HOME.getAlt()));
+                    // The clearance on screen, or the default altitude when there is none.
+                    const datum = switchDatum({ p3: P3Value, currentP3: selectedMarker.getP3(),
+                        toAbsolute: $('#pointP3Alt').prop("checked"), elevationAtWP, elevationAtHome: HOME.getAlt(),
+                        clearanceCm: 100 * Number($('#groundClearanceValueAtWP').val()), defaultAltCm: settings.alt });
+                    if (datum.refusal) {
+                        // Without the ground under the waypoint there is no altitude to give it.
+                        changeSwitch($('#pointP3Alt'), missionControlTab.isBitSet(selectedMarker.getP3(), MWNP.P3.ALT_TYPE));
+                        $('#pointSavedTick').hide();
+                        GUI.log(i18n.getMessage(datum.refusal));
+                        return;
+                    }
+                    if (datum.moved) {
+                        selectedMarker.setP3(datum.p3);
+                        selectedMarker.setAlt(datum.altCm);
 
                         if (selectedMarker.getAction() == MWNP.WPTYPE.LAND && selectedFwApproachWp && selectedFwApproachWp.getIsSeaLevelRef() != $('#pointP3Alt').prop("checked")) {
 
@@ -8421,14 +8356,10 @@ function iconKey(filename) {
             selectPreviousWaypoint(prevLayerNum);
         }
 
-        function removeAttachedWaypoints(attachedWaypoints) {
-            attachedWaypoints.forEach(function (waypoint) {
-                if (waypoint.getAction() == MWNP.WPTYPE.LAND) {
-                    FC.FW_APPROACH.clean(waypoint.getNumber());
-                }
-
-                mission.dropWaypoint(waypoint);
-            });
+        function cleanAttachedLandingApproach(waypoint) {
+            if (waypoint.getAction() == MWNP.WPTYPE.LAND) {
+                FC.FW_APPROACH.clean(waypoint.getNumber());
+            }
         }
 
         $('#removePoint').on('click', async function () {
@@ -8437,21 +8368,20 @@ function iconKey(filename) {
             }
 
             const prevLayerNum = selectedMarker.getLayerNumber() - 1;
-            const attachedWaypoints = mission.getAttachedFromWaypoint(selectedMarker) || [];
+            const removal = deleteCheck(mission, selectedMarker);
 
-            if (mission.isJumpTargetAttached(selectedMarker)) {
-                dialog.alert(i18n.getMessage('MissionPlannerJumpTargetRemoval'));
-            } else if (attachedWaypoints.length > 0) {
+            if (removal.refusal) {
+                dialog.alert(i18n.getMessage(removal.refusal));
+            } else if (removal.needsConfirm) {
                 if (!(await dialog.confirm(i18n.getMessage('confirm_delete_point_with_options')))) {
                     return;
                 }
 
-                removeAttachedWaypoints(attachedWaypoints);
-                mission.dropWaypoint(selectedMarker);
+                dropWithAttached(mission, selectedMarker, removal.attached, cleanAttachedLandingApproach);
                 selectedMarker = null;
                 finalizeWaypointRemoval(prevLayerNum);
             } else {
-                mission.dropWaypoint(selectedMarker);
+                dropWithAttached(mission, selectedMarker, removal.attached);
                 if (selectedMarker.getAction() == MWNP.WPTYPE.LAND) {
                     FC.FW_APPROACH.clean(selectedFwApproachWp.getNumber());
                 }
@@ -8675,12 +8605,9 @@ function iconKey(filename) {
 
             // Inverse of the two display formulas: absolute is clearance above the
             // terrain; relative counts from home, so the terrain-home offset is added.
-            let altitude;
-            if (missionControlTab.isBitSet(selectedMarker.getP3(), MWNP.P3.ALT_TYPE)) {
-                altitude = Math.round((clearance + elevation) * 100);
-            } else if (homeMarkers.length && HOME.getAlt() != "N/A") {
-                altitude = Math.round((clearance + elevation - Number(HOME.getAlt())) * 100);
-            } else {
+            const altitude = altitudeFromClearanceCm(clearance,
+                missionControlTab.isBitSet(selectedMarker.getP3(), MWNP.P3.ALT_TYPE), elevation, knownHomeElevation());
+            if (altitude === null) {
                 // without home a relative altitude cannot be derived from a clearance
                 refreshGroundClearanceDisplay(elevation);
                 return;
@@ -9092,44 +9019,40 @@ function iconKey(filename) {
      ^ resetAltitude = false : changes WP Altitude to value required to give ground clearance = default Altitude setting
      ^ AbsAltCheck : check value for whether or not to use absolute altitude. This can be the P3 bitset or excplicitly set to true or false */
     function checkAltElevSanity(resetAltitude, checkAltitude, elevation, AbsAltCheck) {
-        let groundClearance = "NO HOME";
-        let altitude = checkAltitude;
         AbsAltCheck = (typeof AbsAltCheck == "boolean") ? AbsAltCheck : missionControlTab.isBitSet(AbsAltCheck, MWNP.P3.ALT_TYPE);
 
-        if (AbsAltCheck) {
-            if (checkAltitude < 100 * elevation) {
-                if (resetAltitude) {
-                    dialog.alert(i18n.getMessage('MissionPlannerAltitudeChangeReset'));
-                    altitude = selectedMarker.getAlt();
-                } else {
-                    altitude = settings.alt + 100 * elevation;
-                }
-            }
-            groundClearance = altitude / 100 - elevation;
-        } else if (homeMarkers.length && HOME.getAlt() != "N/A") {
-            let elevationAtHome = HOME.getAlt();
-            if ((checkAltitude / 100 + elevationAtHome) < elevation) {
-                if (resetAltitude) {
-                    dialog.alert(i18n.getMessage('MissionPlannerAltitudeChangeReset'));
-                    altitude = selectedMarker.getAlt();
-                } else {
-                    let currentGroundClearance = 100 * Number($('#groundClearanceValueAtWP').val());
-                    if (isNaN(currentGroundClearance) || selectedMarker == null) {
-                        currentGroundClearance = settings.alt;  // use default altitude if no current ground clearance
-                    }
-                    altitude = currentGroundClearance + 100 * (elevation - elevationAtHome);
-                }
-            }
-            groundClearance = altitude / 100 + (elevationAtHome - elevation);
+        // A raise uses the clearance on screen, or the default altitude when there is none.
+        const checked = keepAboveGround({ altCm: checkAltitude, absolute: AbsAltCheck, elevationM: elevation,
+            homeElevationM: knownHomeElevation(), keepAltCm: resetAltitude ? selectedMarker.getAlt() : null,
+            fallbackClearanceCm: shownClearanceCm(), defaultAltCm: settings.alt });
+        if (checked.belowGround && resetAltitude) {
+            dialog.alert(i18n.getMessage('MissionPlannerAltitudeChangeReset'));
         }
+        showAltitudeCheck(checked.altCm, checked.clearanceM);
+
+        return checked.altCm;
+    }
+
+    /* The home ground elevation in metres, or null while home is not on the map or its
+       elevation is not known. */
+    function knownHomeElevation() {
+        return (homeMarkers.length && HOME.getAlt() != "N/A") ? HOME.getAlt() : null;
+    }
+
+    /* The ground clearance on screen for the selected waypoint in cm, NaN without one. */
+    function shownClearanceCm() {
+        return selectedMarker == null ? Number.NaN : 100 * Number($('#groundClearanceValueAtWP').val());
+    }
+
+    /* The altitude just checked against the ground, and its clearance (null: no home). */
+    function showAltitudeCheck(altitude, clearanceM) {
+        const groundClearance = clearanceM === null ? "NO HOME" : clearanceM;
         $('#pointAlt').val(altitudeToDisplay(altitude));
         $('#altitudeInMeters').text(altitudeReadout(altitude));
         // Red when the waypoint is closer to the ground than the minimum for its leg.
         document.getElementById('groundClearanceAtWP').style.color =
             (typeof groundClearance === 'number' && groundClearance < minAglFor(selectedMarker)) ? "#FF0000" : "#303030";
         $('#groundClearanceValueAtWP').val(groundClearance);
-
-        return altitude;
     }
 
     // Track elevation chart update sequence to prevent race conditions
@@ -9499,15 +9422,9 @@ function iconKey(filename) {
     }
 };
 
-missionControlTab.isBitSet = function(bits, testBit) {
-    let isTrue = ((bits & (1 << testBit)) != 0);
+missionControlTab.isBitSet = isBitSet;
 
-    return isTrue;
-}
-
-missionControlTab.setBit = function(bits, bit, value) {
-    return value ? bits |= (1 << bit) : bits &= ~(1 << bit);
-}
+missionControlTab.setBit = setBit;
 
 // window.addEventListener("error", handleError, true);
 
