@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!--
+  DRAFT. HITL test of the turn at the end of a terrain leg (TODO B3: the turn zone and the
+  turn guard), Sedona AZ (KSEZ), X-Plane 12. Fly it with N34W112.TER on the card, once in each
+  nav_fw_wp_turn_mode (DIRECT, COORD_FLYBY, COORD_FLYOVER, COORD_FLYINTO).
+  All altitudes are above sea level (P3 bit 0).
+  P3 = 1 (sea level) + minimum AGL << 6 + mode << 13 (1 floor, 2 follow).
+  Ground heights are the card's .TER data (tools/hitl_analysis/turn_ground.py prints them
+  for every turn and mode); X-Plane's ground differed from it by -68 to +23 m on the main
+  mission's route.
+  1  Follow, min 100, stored 1600: off the mesa edge into the valley, as in the other missions.
+  2  Floor, min 120, stored 1590: up the valley to the first corner, ground under the legs
+     1349 to 1467. A right turn of 109 degrees onto the stock leg. At 30 m/s and 45 degrees
+     of bank the turn may cross ground at 1589 (DIRECT, COORD_FLYOVER), 1562 (COORD_FLYBY)
+     or 1544 (COORD_FLYINTO): the stock line at 1590 is 1 to 46 m over it, under the minimum
+     in every mode. The guard has to hold 120 m over it: about 1710.
+  3  Stock, 1590: east along the valley's north side, level. Ground 1353 to 1467.
+  4  Floor, min 120, stored 1700: west to the butte shoulder, the waypoint of LOG00019,
+     ground there 1602. A left turn of 117 degrees onto the stock leg home. The turn may
+     cross 1638 (DIRECT, COORD_FLYOVER: 62 m under the stored altitude), 1766 (COORD_FLYINTO:
+     its swing goes 66 m into the butte without the guard) or 1567 (COORD_FLYBY: the cut
+     stays over lower ground, so in that mode this turn must fly as stock).
+  5  Stock, 1650: back to home, loiter there.
+  About 11 km, 6 min at 30 m/s.
+  What to look for in the log (debug_mode TERRAIN_NAV): at 2 and at 4 the height above the
+  .TER ground never under 120 m from the leg's start until the turn guard ends (debug 0
+  bits 4-5 read 3 while it is on), and OSD TERR through the turn.
+  The 175 degree turn of LOG00019 is hitl_sedona_notile.mission flown with the tile on the
+  card. A turn over flat ground, which must fly as stock, is waypoint 4 of
+  hitl_sedona_terrain.mission.
+-->
+<mission>
+	<version value="2.3-pre8"/>
+	<mwp cx="-111.7900" cy="34.8700" home-x="-111.788" home-y="34.85" zoom="14"/>
+	<missionitem no="1" action="WAYPOINT" lat="34.8636" lon="-111.788" alt="1600" parameter1="0" parameter2="0" parameter3="22785" flag="0"/>
+	<missionitem no="2" action="WAYPOINT" lat="34.8837" lon="-111.7962" alt="1590" parameter1="0" parameter2="0" parameter3="15873" flag="0"/>
+	<missionitem no="3" action="WAYPOINT" lat="34.8837" lon="-111.7798" alt="1590" parameter1="0" parameter2="0" parameter3="1" flag="0"/>
+	<missionitem no="4" action="WAYPOINT" lat="34.8876" lon="-111.797" alt="1700" parameter1="0" parameter2="0" parameter3="15873" flag="0"/>
+	<missionitem no="5" action="WAYPOINT" lat="34.85" lon="-111.788" alt="1650" parameter1="0" parameter2="0" parameter3="1" flag="165"/>
+</mission>

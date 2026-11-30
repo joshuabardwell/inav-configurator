@@ -100,10 +100,16 @@ import {
 } from './../js/terrain_library.js';
 import {
     AltitudeReason, MIN_AGL_DEFAULT_M, MIN_AGL_HIGHEST_M, MIN_AGL_LOWEST_M, TerrainDefaults, TerrainMode,
-    analyseClearance, clearTerrainBits, legMinM, legMinOverrideM, sampleLegs, supportsTerrainOptions,
+    clearTerrainBits, legMinM, legMinOverrideM, supportsTerrainOptions,
     terrainModeOfP3, withLegMin, withTerrainMode
 } from './../js/mission_terrain.js';
 import { TurnMode, routeTurnSweeps, turnGround } from './../js/mission_turn.js';
+import { missionFromXml, missionToXml, parseMissionXml } from './../js/mission_file.js';
+import { altitudeOnDatumCm, landingApproachOnDatum } from './../js/mission_datum.js';
+import {
+    analyseTerrainRoute, sortTerrainCheck, terrainCheckPoints, terrainLegsOf, terrainRoute
+} from './../js/mission_terrain_route.js';
+import { minAglInRange, terrainModeRefusal } from './../js/mission_terrain_edit.js';
 import { queryTerrainHeights, queryTerrainStatus } from './../js/terrainMsp';
 import { fromDisplayUnits, getUnitDisplayName, getUnitMultiplier, toDisplayUnits, toFieldText } from './../js/unitConversion';
 import {
@@ -3024,25 +3030,12 @@ function iconKey(filename) {
         };
     }
 
-    /* The highest ground each turn of the route may cross. Only the terrain folder
-       answers: the sweep's points are not in path order, which the online source's
-       thinning needs, and the card holds the same files. */
-    async function turnGroundOf(route) {
-        const turns = routeTurnSweeps(route, simulation.speedMs, turnSettings());
-        const ground = await Promise.all(turns.map(async (turn) => {
-            if (!turn) return null;
-            const results = await getElevations(turn.positions, {online: false});
-            return results.map(result => result.elevation);
-        }));
-        return turnGround(turns, ground);
-    }
-
     /* The offline copy of the default minimum lives with the planner settings. A
        connected flight controller that has terrain_nav_min_agl overrides it. */
     function loadDefaultMinAgl() {
         if (!terrain.minFromFc) {
             const stored = Number(settings.minClearanceCm) / 100;
-            terrain.globalMinM = stored >= MIN_AGL_LOWEST_M && stored <= MIN_AGL_HIGHEST_M ? stored : MIN_AGL_DEFAULT_M;
+            terrain.globalMinM = minAglInRange(stored) ? stored : MIN_AGL_DEFAULT_M;
         }
         $('#MPdefaultMinAgl').val(String(terrain.globalMinM));
         $('#MPdefaultMinAglSource').text(i18n.getMessage(terrain.minFromFc ? 'missionDefaultMinAglFromFc' : 'missionDefaultMinAglStored'));
@@ -3052,7 +3045,7 @@ function iconKey(filename) {
        controller when it has the setting, and always kept with the planner settings. */
     function saveDefaultMinAgl() {
         const typed = Number(String($('#MPdefaultMinAgl').val()).trim());
-        if (!Number.isFinite(typed) || typed < MIN_AGL_LOWEST_M || typed > MIN_AGL_HIGHEST_M) {
+        if (!minAglInRange(typed)) {
             GUI.log(i18n.getMessage('missionDefaultMinAglRange', [String(MIN_AGL_LOWEST_M), String(MIN_AGL_HIGHEST_M)]));
             $('#MPdefaultMinAgl').val(String(terrain.globalMinM));
             return;
@@ -3094,19 +3087,15 @@ function iconKey(filename) {
         }
         const homeM = homeMarkers.length && HOME.getAlt() != "N/A" ? Number(HOME.getAlt()) : null;
 
-        return flown.map(wp => {
-            const altM = Number(wp.getAlt()) / 100;
-            const absolute = missionControlTab.isBitSet(wp.getP3(), MWNP.P3.ALT_TYPE);
-            return {
-                lat: Number(wp.getLatMap()),
-                lon: Number(wp.getLonMap()),
-                altAmslM: absolute ? altM : (homeM === null ? null : altM + homeM),
-                action: wp.getAction(),
-                p3: Number(wp.getP3()),
-                number: wp.getNumber(),
-                label: wp.getLayerNumber() + 1
-            };
-        });
+        return terrainRoute(flown.map(wp => ({
+            lat: wp.getLatMap(),
+            lon: wp.getLonMap(),
+            alt: wp.getAlt(),
+            p3: wp.getP3(),
+            action: wp.getAction(),
+            number: wp.getNumber(),
+            label: wp.getLayerNumber() + 1
+        })), homeM);
     }
 
     /* Edits arrive in bursts (a drag repaints on every move), so the analysis waits
@@ -3126,17 +3115,14 @@ function iconKey(filename) {
         try {
             const route = await buildTerrainRoute();
             if (route) {
-                const sampling = sampleLegs(route);
-                const results = await getElevations(sampling.samples);
-                const terrainM = results.map(result => result.elevation);
-                const turns = await turnGroundOf(route);
-                analysis = {
-                    ...analyseClearance({route, sampling, terrainM, globalMinM: terrain.globalMinM, params: terrainParams(), turns}),
-                    route,
-                    sampling,
-                    terrainM,
-                    sources: summariseSources(results)
-                };
+                analysis = await analyseTerrainRoute(route, {
+                    getElevations,
+                    summariseSources,
+                    speedMs: () => simulation.speedMs,
+                    turnSettings,
+                    globalMinM: () => terrain.globalMinM,
+                    params: terrainParams
+                });
             }
         } catch (error) {
             console.warn('terrain analysis failed:', error.message);
@@ -3303,7 +3289,7 @@ function iconKey(filename) {
        dialog say what is wrong. */
     async function checkTerrainOnFlightController(analysis) {
         if (!analysis || !CONFIGURATOR.connectionValid) return;
-        const terrainLegs = analysis.legs.filter(leg => leg && leg.mode !== TerrainMode.OFF);
+        const terrainLegs = terrainLegsOf(analysis);
         if (!terrainLegs.length) return;
 
         const problems = [];
@@ -3318,31 +3304,13 @@ function iconKey(filename) {
         } else if (status.armed) {
             problems.push(i18n.getMessage('missionTerrainFcArmed'));
         } else {
-            // One entry per waypoint at either end of a terrain leg. (A plain list: in this
-            // file `Map` is the OpenLayers map class, not the built-in collection.)
-            const wanted = [];      // { label, lat, lon, plannerM }
-            terrainLegs.forEach(leg => {
-                [leg.index - 1, leg.index].forEach(i => {
-                    const point = analysis.route[i];
-                    const sample = i === 0 ? 0 : analysis.sampling.legs[i].lastSample;
-                    if (!wanted.some(entry => entry.label === point.label)) {
-                        wanted.push({label: point.label, lat: point.lat, lon: point.lon, plannerM: analysis.terrainM[sample]});
-                    }
-                });
-            });
+            // One entry per waypoint at either end of a terrain leg.
+            const wanted = terrainCheckPoints(analysis, terrainLegs);
             const result = await queryTerrainHeights(wanted);
-            const missing = [];
-            const differing = [];
-            wanted.forEach(({label, plannerM}, n) => {
-                const onCard = result ? result.heights[n] : null;
-                if (onCard === null) {
-                    missing.push(label);
-                } else if (plannerM !== null && Math.abs(onCard - plannerM) > 5) {
-                    differing.push(label);
-                } else {
-                    checked++;
-                }
-            });
+            const sorted = sortTerrainCheck(wanted, result);
+            const missing = sorted.missing;
+            const differing = sorted.differing;
+            checked = sorted.checked;
             if (missing.length) problems.push(i18n.getMessage('missionTerrainFcMissing', [missing.join(', ')]));
             if (differing.length) problems.push(i18n.getMessage('missionTerrainFcDiffers', [differing.join(', ')]));
         }
@@ -6866,7 +6834,7 @@ function iconKey(filename) {
                 return;
             }
             const typed = Number(String($(this).val()).trim());
-            if (!Number.isFinite(typed) || typed < MIN_AGL_LOWEST_M || typed > MIN_AGL_HIGHEST_M) {
+            if (!minAglInRange(typed)) {
                 GUI.log(i18n.getMessage('missionDefaultMinAglRange', [String(MIN_AGL_LOWEST_M), String(MIN_AGL_HIGHEST_M)]));
                 pointEditRefused = true;
                 syncTerrainControls(selectedMarker);
@@ -6889,15 +6857,9 @@ function iconKey(filename) {
             }
             const mode = Number($(this).val());
             if (mode === TerrainMode.FOLLOW) {
-                // Follow stores an altitude worked out from the ground height here, so that
-                // height has to come from the same data the flight controller uses.
-                const absolute = missionControlTab.isBitSet(selectedMarker.getP3(), MWNP.P3.ALT_TYPE);
-                let refusal = null;
-                if (selectedMarker.getElevationSource() !== ElevationSource.TER) {
-                    refusal = 'missionTerrainFollowNeedsTerrain';
-                } else if (!absolute && !(homeMarkers.length && HOME.getAlt() != "N/A")) {
-                    refusal = 'missionTerrainFollowNeedsHome';
-                }
+                const refusal = terrainModeRefusal(mode, selectedMarker.getElevationSource() === ElevationSource.TER,
+                    missionControlTab.isBitSet(selectedMarker.getP3(), MWNP.P3.ALT_TYPE),
+                    homeMarkers.length && HOME.getAlt() != "N/A");
                 if (refusal) {
                     GUI.log(i18n.getMessage(refusal));
                     pointEditRefused = true;
@@ -7040,32 +7002,20 @@ function iconKey(filename) {
                             groundClearance = settings.alt; // use default altitude if no current ground clearance
                         }
 
-                        if ($('#pointP3Alt').prop("checked")) {
-                            selectedMarker.setAlt(groundClearance + elevationAtWP * 100);
-                        } else {
-                            let elevationAtHome = HOME.getAlt();
-                            if (isNaN(elevationAtHome)) {
-                                elevationAtHome = elevationAtWP;
-                            }
-                            selectedMarker.setAlt(groundClearance + 100 * (elevationAtWP - elevationAtHome));
-                        }
+                        selectedMarker.setAlt(altitudeOnDatumCm($('#pointP3Alt').prop("checked"), groundClearance, elevationAtWP, HOME.getAlt()));
 
                         if (selectedMarker.getAction() == MWNP.WPTYPE.LAND && selectedFwApproachWp && selectedFwApproachWp.getIsSeaLevelRef() != $('#pointP3Alt').prop("checked")) {
 
-                            let oldElevation = 0;
-                            if (selectedFwApproachWp.getIsSeaLevelRef()) {
-                                oldElevation = selectedFwApproachWp.getElevation();
-                            }
-
-                            if ($('#pointP3Alt').prop("checked")) {
-                                selectedFwApproachWp.setApproachAltAsl(selectedFwApproachWp.getApproachAltAsl() - oldElevation + elevationAtWP * 100);
-                                selectedFwApproachWp.setLandAltAsl(selectedFwApproachWp.getLandAltAsl() - oldElevation + elevationAtWP * 100);
-                            } else {
-                                selectedFwApproachWp.setApproachAltAsl(selectedFwApproachWp.getApproachAltAsl() - elevationAtWP * 100);
-                                selectedFwApproachWp.setLandAltAsl(selectedFwApproachWp.getLandAltAsl() - elevationAtWP * 100);
-                            }
-                            selectedFwApproachWp.setElevation(elevationAtWP * 100);
-                            selectedFwApproachWp.setIsSeaLevelRef($('#pointP3Alt').prop("checked") ? 1 : 0);
+                            const converted = landingApproachOnDatum({
+                                approachAltAsl: selectedFwApproachWp.getApproachAltAsl(),
+                                landAltAsl: selectedFwApproachWp.getLandAltAsl(),
+                                isSeaLevelRef: selectedFwApproachWp.getIsSeaLevelRef(),
+                                elevation: selectedFwApproachWp.getElevation()
+                            }, $('#pointP3Alt').prop("checked"), elevationAtWP);
+                            selectedFwApproachWp.setApproachAltAsl(converted.approachAltAsl);
+                            selectedFwApproachWp.setLandAltAsl(converted.landAltAsl);
+                            selectedFwApproachWp.setElevation(converted.elevation);
+                            selectedFwApproachWp.setIsSeaLevelRef(converted.isSeaLevelRef);
                             $('#wpApproachAlt').val(altitudeToDisplay(selectedFwApproachWp.getApproachAltAsl()));
                             $('#wpLandAlt').val(altitudeToDisplay(selectedFwApproachWp.getLandAltAsl()));
                         }
@@ -8848,12 +8798,7 @@ function iconKey(filename) {
 
             let result;
             try {
-                result = await new Promise((resolve, reject) => {
-                    xml2js.Parser({ 'explicitChildren': true, 'preserveChildrenOrder': true }).parseString(response.data, (err, res) => {
-                        if (err) reject(err);
-                        else resolve(res);
-                    });
-                });
+                result = await parseMissionXml(response.data);
             } catch (err) {
                 GUI.log(i18n.getMessage('errorParsingFile'));
                 console.error(err);
@@ -8862,115 +8807,55 @@ function iconKey(filename) {
 
             // parse mission file
             removeAllWaypoints();
-            let missionEndFlagCount = 0;
-            var node = null;
-            var nodemission = null;
-            for (var noderoot in result) {
-                if (!nodemission && noderoot.match(/mission/i)) {
-                    nodemission = result[noderoot];
-                    var missionIdx = -1;
-                    if (nodemission.$$ && nodemission.$$.length) {
-                        for (var i = 0; i < nodemission.$$.length; i++) {
-                            node = nodemission.$$[i];
-                            if (node['#name'].match(/version/i) && node.$) {
-                                for (var attr in node.$) {
-                                    if (attr.match(/value/i)) {
-                                        mission.setVersion(node.$[attr]);
-                                    }
-                                }
-                            } else if (node['#name'].match(/meta/i) || node['#name'].match(/mwp/i) && node.$) {
-                                for (var attr in node.$) {
-                                    if (attr.match(/mission/i)) {
-                                        missionIdx = parseInt(node.$[attr]) -1;
-                                    } else if (attr.match(/zoom/i)) {
-                                        mission.setCenterZoom(parseInt(node.$[attr]));
-                                    } else if (attr.match(/cx/i)) {
-                                        mission.setCenterLon(parseFloat(node.$[attr]) * 10000000);
-                                    } else if (attr.match(/cy/i)) {
-                                        mission.setCenterLat(parseFloat(node.$[attr]) * 10000000);
-                                    } else if (attr.match(/home\-x/i)) {
-                                        HOME.setLon(Math.round(parseFloat(node.$[attr]) * 10000000));
-                                    } else if (attr.match(/home\-y/i)) {
-                                        HOME.setLat(Math.round(parseFloat(node.$[attr]) * 10000000));
-                                    }
-                                }
-                            } else if (node['#name'].match(/missionitem/i) && node.$) {
-                                //var point = {};
-                                var point = new Waypoint(0,0,0,0);
-                                for (var attr in node.$) {
-                                    if (attr.match(/no/i)) {
-                                        point.setNumber(parseInt(node.$[attr]));
-                                    } else if (attr.match(/action/i)) {
-                                        if (node.$[attr].match(/WAYPOINT/i)) {
-                                            point.setAction(MWNP.WPTYPE.WAYPOINT);
-                                        } else if (node.$[attr].match(/PH_UNLIM/i) || node.$[attr].match(/POSHOLD_UNLIM/i)) {
-                                            point.setAction(MWNP.WPTYPE.POSHOLD_UNLIM);
-                                        } else if (node.$[attr].match(/PH_TIME/i) || node.$[attr].match(/POSHOLD_TIME/i)) {
-                                            point.setAction(MWNP.WPTYPE.POSHOLD_TIME);
-                                        } else if (node.$[attr].match(/RTH/i)) {
-                                            point.setAction(MWNP.WPTYPE.RTH);
-                                        } else if (node.$[attr].match(/SET_POI/i)) {
-                                            point.setAction(MWNP.WPTYPE.SET_POI);
-                                        } else if (node.$[attr].match(/JUMP/i)) {
-                                            point.setAction(MWNP.WPTYPE.JUMP);
-                                        } else if (node.$[attr].match(/SET_HEAD/i)) {
-                                            point.setAction(MWNP.WPTYPE.SET_HEAD);
-                                        } else if (node.$[attr].match(/LAND/i)) {
-                                            point.setAction(MWNP.WPTYPE.LAND);
-                                        } else {
-                                            point.setAction(0);
-                                        }
-                                    } else if (attr.match(/lat/i)) {
-                                        point.setLat(Math.round(parseFloat(node.$[attr]) * 10000000));
-                                    } else if (attr.match(/lon/i)) {
-                                        point.setLon(Math.round(parseFloat(node.$[attr]) * 10000000));
-                                    } else if (attr.match(/alt/i)) {
-                                        point.setAlt((parseInt(node.$[attr]) * 100));
-                                    } else if (attr.match(/parameter1/i)) {
-                                        point.setP1(parseInt(node.$[attr]));
-                                    } else if (attr.match(/parameter2/i)) {
-                                        point.setP2(parseInt(node.$[attr]));
-                                    } else if (attr.match(/parameter3/i)) {
-                                        point.setP3(parseInt(node.$[attr]));
-                                    } else if (attr.match(/flag/i)) {
-                                        point.setEndMission(parseInt(node.$[attr]));
-                                        if (parseInt(node.$[attr]) == 0xA5) {
-                                            missionEndFlagCount ++;
-                                        }
-                                    }
-                                }
-                                if (missionIdx >= 0) {
-                                    point.setMultiMissionIdx(missionIdx);
-                                }
-                                mission.put(point);
-                            } else if (node['#name'].match(/fwapproach/i) && node.$) {
-                                var fwApproach = new FwApproach(0);
-                                var idx = -1;
-                                for (var attr in node.$) {
-                                    if (attr.match(/index/i)) {
-                                        idx = parseInt(node.$[attr]);
-                                    } else if (attr.match(/no/i)) {
-                                        fwApproach.setNumber(parseInt(node.$[attr]));
-                                    } else if (attr.match(/approach-alt/i)) {
-                                        fwApproach.setApproachAltAsl(parseInt(node.$[attr]));
-                                    } else if (attr.match(/land-alt/i)) {
-                                        fwApproach.setLandAltAsl(parseInt(node.$[attr]));
-                                    } else if (attr.match(/approach-direction/i)) {
-                                        fwApproach.setApproachDirection(node.$[attr] == 'left' ? 0 : 1);
-                                    } else if (attr.match(/landheading1/i)) {
-                                        fwApproach.setLandHeading1(parseInt(node.$[attr]));
-                                    } else if (attr.match(/landheading2/i)) {
-                                        fwApproach.setLandHeading2(parseInt(node.$[attr]));
-                                    } else if (attr.match(/sealevel-ref/i)) {
-                                        fwApproach.setIsSeaLevelRef(parseBooleans(node.$[attr]) ? 1 : 0);
-                                    }
-                                }
-                                FC.FW_APPROACH.insert(fwApproach, FC.SAFEHOMES.getMaxSafehomeCount() + idx);
-                            }
-                        }
-                    }
-                }
+            const parsed = missionFromXml(result);
+            let missionEndFlagCount = parsed.missionCount;
+            if (parsed.version !== undefined) {
+                mission.setVersion(parsed.version);
             }
+            // In the order the file first gives them, as the mission's centre keeps its keys.
+            Object.keys(parsed.center).forEach(key => {
+                if (key === 'zoom') {
+                    mission.setCenterZoom(parsed.center.zoom);
+                } else if (key === 'lon') {
+                    mission.setCenterLon(parsed.center.lon);
+                } else {
+                    mission.setCenterLat(parsed.center.lat);
+                }
+            });
+            if ('lon' in parsed.home) {
+                HOME.setLon(parsed.home.lon);
+            }
+            if ('lat' in parsed.home) {
+                HOME.setLat(parsed.home.lat);
+            }
+            for (var i = 0; i < parsed.items.length; i++) {
+                const item = parsed.items[i];
+                var point = new Waypoint(0,0,0,0);
+                point.setNumber(item.number);
+                point.setAction(item.action);
+                point.setLat(item.lat);
+                point.setLon(item.lon);
+                point.setAlt(item.alt);
+                point.setP1(item.p1);
+                point.setP2(item.p2);
+                point.setP3(item.p3);
+                point.setEndMission(item.flag);
+                if (item.missionIdx >= 0) {
+                    point.setMultiMissionIdx(item.missionIdx);
+                }
+                mission.put(point);
+            }
+            parsed.approaches.forEach(entry => {
+                var fwApproach = new FwApproach(0);
+                fwApproach.setNumber(entry.number);
+                fwApproach.setApproachAltAsl(entry.approachAltAsl);
+                fwApproach.setLandAltAsl(entry.landAltAsl);
+                fwApproach.setApproachDirection(entry.approachDirection);
+                fwApproach.setLandHeading1(entry.landHeading1);
+                fwApproach.setLandHeading2(entry.landHeading2);
+                fwApproach.setIsSeaLevelRef(entry.isSeaLevelRef);
+                FC.FW_APPROACH.insert(fwApproach, FC.SAFEHOMES.getMaxSafehomeCount() + entry.index);
+            });
 
             if (missionEndFlagCount > 1) {
                 if (multimissionCount && ! await dialog.confirm(i18n.getMessage('confirm_multimission_file_load'))) {
@@ -9027,67 +8912,45 @@ function iconKey(filename) {
         var center = toLonLat(map.getView().getCenter());
         var zoom = map.getView().getZoom();
         let multimission = multimissionCount && !singleMissionActive();
-        let version = multimission ? '4.0.0' : '2.3-pre8';
-        var data = {
-            'version': { $: { 'value': version } },
-            'mwp': { $: { 'cx': (Math.round(center[0] * 10000000) / 10000000),
-                          'cy': (Math.round(center[1] * 10000000) / 10000000),
-                          'home-x' : HOME.getLonMap(),
-                          'home-y' : HOME.getLatMap(),
-                          'zoom': zoom } },
-            'missionitem': [],
-            'fwapproach': []
-        };
 
-        let missionStartWPNumber = 0;
-        let missionNumber = 1;
-        mission.get().forEach(function (waypoint) {
-            if (waypoint.getNumber() - missionStartWPNumber == 0 && multimission) {
-                let meta = {$:{
-                        'mission': missionNumber
-                    }};
-                data.missionitem.push(meta);
-            }
-            var point = { $: {
-                        'no': waypoint.getNumber() - missionStartWPNumber + 1,
-                        'action': MWNP.WPTYPE.REV[waypoint.getAction()],
-                        'lat': waypoint.getLatMap(),
-                        'lon': waypoint.getLonMap(),
-                        'alt': (waypoint.getAlt() / 100),
-                        'parameter1': (MWNP.WPTYPE.REV[waypoint.getAction()] == "JUMP" ? waypoint.getP1()+1 : waypoint.getP1()),
-                        'parameter2': waypoint.getP2(),
-                        'parameter3': waypoint.getP3(),
-                        'flag': waypoint.getEndMission(),
-                    } };
-            data.missionitem.push(point);
-
-            if (waypoint.getEndMission() == 0xA5) {
-                missionStartWPNumber = waypoint.getNumber() + 1;
-                missionNumber ++;
-            }
+        // The mission holds numbers and a JUMP's P1 from 0; the file counts from 1.
+        const items = mission.get().map(function (waypoint) {
+            return {
+                number: waypoint.getNumber() + 1,
+                action: waypoint.getAction(),
+                lat: waypoint.getLat(),
+                lon: waypoint.getLon(),
+                alt: waypoint.getAlt(),
+                p1: (MWNP.WPTYPE.REV[waypoint.getAction()] == "JUMP" ? waypoint.getP1()+1 : waypoint.getP1()),
+                p2: waypoint.getP2(),
+                p3: waypoint.getP3(),
+                flag: waypoint.getEndMission()
+            };
         });
+        const approaches = [];
         let approachIdx = 0;
         for (let i = FC.SAFEHOMES.getMaxSafehomeCount(); i < FC.FW_APPROACH.getMaxFwApproachCount(); i++){
             let approach = FC.FW_APPROACH.get()[i];
-            if (approach.getLandHeading1() != 0 || approach.getLandHeading2() != 0) {
-                var item = { $: {
-                    'index': approachIdx,
-                    'no': approach.getNumber(),
-                    'approach-alt': approach.getApproachAltAsl(),
-                    'land-alt': approach.getLandAltAsl(),
-                    'approach-direction': approach.getApproachDirection() == 0 ? 'left' : 'right',
-                    'landheading1': approach.getLandHeading1(),
-                    'landheading2': approach.getLandHeading2(),
-                    'sealevel-ref': approach.getIsSeaLevelRef() ? 'true' : 'false'
-                }};
-                data.fwapproach.push(item);
-            }
+            approaches.push({
+                index: approachIdx,
+                number: approach.getNumber(),
+                approachAltAsl: approach.getApproachAltAsl(),
+                landAltAsl: approach.getLandAltAsl(),
+                approachDirection: approach.getApproachDirection(),
+                landHeading1: approach.getLandHeading1(),
+                landHeading2: approach.getLandHeading2(),
+                isSeaLevelRef: approach.getIsSeaLevelRef()
+            });
             approachIdx++;
         }
 
-        var builder = new xml2js.Builder({ 'rootName': 'mission', 'renderOpts': { 'pretty': true, 'indent': '\t', 'newline': '\n' } });
-        var xml = builder.buildObject(data);
-        xml = xml.replace(/missionitem mission/g, 'meta mission');
+        var xml = missionToXml({
+            multimission,
+            center: { lon: center[0] * 10000000, lat: center[1] * 10000000, zoom },
+            home: { lon: HOME.getLon(), lat: HOME.getLat() },
+            items,
+            approaches
+        });
 
         window.electronAPI.writeFile(filename, xml).then((err) => {
             if (err) {
@@ -9634,13 +9497,6 @@ function iconKey(filename) {
             }
         }
     }
-
-    function parseBooleans (str) {
-        if (/^(?:true|false)$/i.test(str)) {
-          str = str.toLowerCase() === 'true';
-        }
-        return str;
-      };
 };
 
 missionControlTab.isBitSet = function(bits, testBit) {

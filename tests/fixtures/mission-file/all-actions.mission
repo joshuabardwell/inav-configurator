@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<mission>
+	<version value="2.3-pre8"/>
+	<mwp cx="8.5412345" cy="47.3712345" home-x="8.54" home-y="47.37" zoom="15"/>
+	<missionitem no="1" action="WAYPOINT" lat="47.3721" lon="8.5421" alt="120" parameter1="1500" parameter2="0" parameter3="1" flag="0"/>
+	<missionitem no="2" action="POSHOLD_TIME" lat="47.3731" lon="8.5431" alt="100" parameter1="30" parameter2="1200" parameter3="0" flag="0"/>
+	<missionitem no="3" action="SET_HEAD" lat="0" lon="0" alt="0" parameter1="270" parameter2="0" parameter3="0" flag="0"/>
+	<missionitem no="4" action="WAYPOINT" lat="47.3741" lon="8.5441" alt="80" parameter1="0" parameter2="0" parameter3="0" flag="0"/>
+	<missionitem no="5" action="JUMP" lat="0" lon="0" alt="0" parameter1="2" parameter2="3" parameter3="0" flag="0"/>
+	<missionitem no="6" action="SET_POI" lat="47.3751" lon="8.5451" alt="0" parameter1="0" parameter2="0" parameter3="0" flag="0"/>
+	<missionitem no="7" action="POSHOLD_UNLIM" lat="47.3761" lon="8.5461" alt="90" parameter1="0" parameter2="0" parameter3="0" flag="0"/>
+	<missionitem no="8" action="RTH" lat="0" lon="0" alt="0" parameter1="1" parameter2="0" parameter3="0" flag="0"/>
+	<missionitem no="9" action="LAND" lat="47.3771" lon="8.5471" alt="0" parameter1="0" parameter2="0" parameter3="1" flag="165"/>
+	<fwapproach index="0" no="8" approach-alt="46000" land-alt="41500" approach-direction="right" landheading1="90" landheading2="-270" sealevel-ref="true"/>
+	<fwapproach index="2" no="10" approach-alt="6000" land-alt="500" approach-direction="left" landheading1="0" landheading2="45" sealevel-ref="false"/>
+</mission>

@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!--
+  HITL terrain test, Sedona AZ (KSEZ), X-Plane 12. Home = KSEZ mesa, ground about 1460 m.
+  All altitudes are above sea level (P3 bit 0). Ground heights from SRTM 30 m; the card's
+  Copernicus .TER data differs by a few metres.
+  P3 = 1 (sea level) + minimum AGL << 6 + mode << 13 (1 floor, 2 follow).
+  1  Follow, min 100, clearance 120: off the mesa edge, ground 1460 -> 1350
+  2  Floor,  min 120, stored 1500 (below the floor): up the valley to the butte shoulder,
+             ground 1350 -> 1588; the last 300 m rise 106 m, a planned red stretch
+  3  Follow, global min, clearance 120: over 1613, down a 190 m drop, ground -> 1343.
+             Starts with a fly-by turn of about 140 deg at WP2 (the rc2-e look-ahead fix)
+  4  Follow, min 50, clearance 80: flat valley, ground 1343 -> 1268
+  5  Stock (no terrain), 1610: climb back over the mesa edge to home, loiter there
+  This is the first run's route (rc2-d, 2026-11-23). From 2026-11-23 to 2026-11-24 it also had
+  a 60 s POSHOLD_TIME on a Floor leg (WP6, 560 m south-west of home, min 100, stored 1520)
+  and a stock WP7 back to home. That HOLD_TIME check passed on rc2-e (held 1556-1557 m, not
+  1520), so both were removed.
+-->
+<mission>
+	<version value="2.3-pre8"/>
+	<mwp cx="-111.7800" cy="34.8650" home-x="-111.788" home-y="34.85" zoom="14"/>
+	<missionitem no="1" action="WAYPOINT" lat="34.8636" lon="-111.788" alt="1470" parameter1="0" parameter2="0" parameter3="22785" flag="0"/>
+	<missionitem no="2" action="WAYPOINT" lat="34.8876" lon="-111.797" alt="1500" parameter1="0" parameter2="0" parameter3="15873" flag="0"/>
+	<missionitem no="3" action="WAYPOINT" lat="34.8696" lon="-111.767" alt="1463" parameter1="0" parameter2="0" parameter3="16385" flag="0"/>
+	<missionitem no="4" action="WAYPOINT" lat="34.8456" lon="-111.773" alt="1348" parameter1="0" parameter2="0" parameter3="19585" flag="0"/>
+	<missionitem no="5" action="WAYPOINT" lat="34.85" lon="-111.788" alt="1610" parameter1="0" parameter2="0" parameter3="1" flag="165"/>
+</mission>
