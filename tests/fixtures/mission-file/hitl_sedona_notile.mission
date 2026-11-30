@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!--
+  HITL no-tile test, Sedona AZ (KSEZ), X-Plane 12 (checklist step 5.6). Fly it with
+  N34W112.TER taken off the card (rename it, put it back afterwards); terrain_enabled stays
+  ON. With no tile at the start of a leg, a Floor or Follow leg must fly the stock line:
+  straight from the altitude at the start of the leg to the stored altitude, and the OSD
+  says TERRAIN NOT READY. Save to FC should report no terrain data at waypoints 1 and 2.
+  Every stored altitude is safe for the stock line (heights from the card's .TER data;
+  X-Plane's ground differs from it by -68 to +23 m along the main mission's route).
+  All altitudes are above sea level (P3 bit 0).
+  P3 = 1 (sea level) + minimum AGL << 6 + mode << 13 (1 floor, 2 follow).
+  1  Follow, min 100, stored 1600: off the mesa edge into the valley, ground 1466 -> 1349.
+     Stock: a straight climb or descent to 1600, then level. With the tile it would hold
+     251 m over the ground (about 1710 over the mesa), up to 200 m away from stock.
+  2  Floor, min 120, stored 1700: up the valley to the butte shoulder, ground -> 1602.
+     Stock: a straight line 1600 -> 1700, lowest clearance 98 m at the waypoint. With the
+     tile the floor would lift it to about 1732 at the end.
+  3  Stock (no terrain), 1650: back to home, loiter there.
+  About 8.6 km, under 4 min at 40 m/s.
+-->
+<mission>
+	<version value="2.3-pre8"/>
+	<mwp cx="-111.7900" cy="34.8700" home-x="-111.788" home-y="34.85" zoom="14"/>
+	<missionitem no="1" action="WAYPOINT" lat="34.8636" lon="-111.788" alt="1600" parameter1="0" parameter2="0" parameter3="22785" flag="0"/>
+	<missionitem no="2" action="WAYPOINT" lat="34.8876" lon="-111.797" alt="1700" parameter1="0" parameter2="0" parameter3="15873" flag="0"/>
+	<missionitem no="3" action="WAYPOINT" lat="34.85" lon="-111.788" alt="1650" parameter1="0" parameter2="0" parameter3="1" flag="165"/>
+</mission>
