@@ -93,12 +93,16 @@ import {
 } from './../js/elevationProvider.js';
 import {
     AltitudeReason, MIN_AGL_DEFAULT_M, MIN_AGL_HIGHEST_M, MIN_AGL_LOWEST_M, TerrainDefaults, TerrainMode,
-    analyseClearance, clearTerrainBits, legMinM, legMinOverrideM, sampleLegs, supportsTerrainOptions,
+    clearTerrainBits, legMinM, legMinOverrideM, supportsTerrainOptions,
     terrainModeOfP3, withLegMin, withTerrainMode
 } from './../js/mission_terrain.js';
 import { TurnMode, routeTurnSweeps, turnGround } from './../js/mission_turn.js';
 import { missionFromXml, missionToXml, parseMissionXml } from './../js/mission_file.js';
 import { altitudeOnDatumCm, landingApproachOnDatum } from './../js/mission_datum.js';
+import {
+    analyseTerrainRoute, sortTerrainCheck, terrainCheckPoints, terrainLegsOf, terrainRoute
+} from './../js/mission_terrain_route.js';
+import { minAglInRange, terrainModeRefusal } from './../js/mission_terrain_edit.js';
 import { queryTerrainHeights, queryTerrainStatus } from './../js/terrainMsp';
 import { fromDisplayUnits, getUnitDisplayName, getUnitMultiplier, toDisplayUnits, toFieldText } from './../js/unitConversion';
 import {
@@ -2735,25 +2739,12 @@ function iconKey(filename) {
         };
     }
 
-    /* The highest ground each turn of the route may cross. Only the terrain folder
-       answers: the sweep's points are not in path order, which the online source's
-       thinning needs, and the card holds the same files. */
-    async function turnGroundOf(route) {
-        const turns = routeTurnSweeps(route, simulation.speedMs, turnSettings());
-        const ground = await Promise.all(turns.map(async (turn) => {
-            if (!turn) return null;
-            const results = await getElevations(turn.positions, {online: false});
-            return results.map(result => result.elevation);
-        }));
-        return turnGround(turns, ground);
-    }
-
     /* The offline copy of the default minimum lives with the planner settings. A
        connected flight controller that has terrain_nav_min_agl overrides it. */
     function loadDefaultMinAgl() {
         if (!terrain.minFromFc) {
             const stored = Number(settings.minClearanceCm) / 100;
-            terrain.globalMinM = stored >= MIN_AGL_LOWEST_M && stored <= MIN_AGL_HIGHEST_M ? stored : MIN_AGL_DEFAULT_M;
+            terrain.globalMinM = minAglInRange(stored) ? stored : MIN_AGL_DEFAULT_M;
         }
         $('#MPdefaultMinAgl').val(String(terrain.globalMinM));
         $('#MPdefaultMinAglSource').text(i18n.getMessage(terrain.minFromFc ? 'missionDefaultMinAglFromFc' : 'missionDefaultMinAglStored'));
@@ -2763,7 +2754,7 @@ function iconKey(filename) {
        controller when it has the setting, and always kept with the planner settings. */
     function saveDefaultMinAgl() {
         const typed = Number(String($('#MPdefaultMinAgl').val()).trim());
-        if (!Number.isFinite(typed) || typed < MIN_AGL_LOWEST_M || typed > MIN_AGL_HIGHEST_M) {
+        if (!minAglInRange(typed)) {
             GUI.log(i18n.getMessage('missionDefaultMinAglRange', [String(MIN_AGL_LOWEST_M), String(MIN_AGL_HIGHEST_M)]));
             $('#MPdefaultMinAgl').val(String(terrain.globalMinM));
             return;
@@ -2805,19 +2796,15 @@ function iconKey(filename) {
         }
         const homeM = homeMarkers.length && HOME.getAlt() != "N/A" ? Number(HOME.getAlt()) : null;
 
-        return flown.map(wp => {
-            const altM = Number(wp.getAlt()) / 100;
-            const absolute = missionControlTab.isBitSet(wp.getP3(), MWNP.P3.ALT_TYPE);
-            return {
-                lat: Number(wp.getLatMap()),
-                lon: Number(wp.getLonMap()),
-                altAmslM: absolute ? altM : (homeM === null ? null : altM + homeM),
-                action: wp.getAction(),
-                p3: Number(wp.getP3()),
-                number: wp.getNumber(),
-                label: wp.getLayerNumber() + 1
-            };
-        });
+        return terrainRoute(flown.map(wp => ({
+            lat: wp.getLatMap(),
+            lon: wp.getLonMap(),
+            alt: wp.getAlt(),
+            p3: wp.getP3(),
+            action: wp.getAction(),
+            number: wp.getNumber(),
+            label: wp.getLayerNumber() + 1
+        })), homeM);
     }
 
     /* Edits arrive in bursts (a drag repaints on every move), so the analysis waits
@@ -2837,17 +2824,14 @@ function iconKey(filename) {
         try {
             const route = await buildTerrainRoute();
             if (route) {
-                const sampling = sampleLegs(route);
-                const results = await getElevations(sampling.samples);
-                const terrainM = results.map(result => result.elevation);
-                const turns = await turnGroundOf(route);
-                analysis = {
-                    ...analyseClearance({route, sampling, terrainM, globalMinM: terrain.globalMinM, params: terrainParams(), turns}),
-                    route,
-                    sampling,
-                    terrainM,
-                    sources: summariseSources(results)
-                };
+                analysis = await analyseTerrainRoute(route, {
+                    getElevations,
+                    summariseSources,
+                    speedMs: () => simulation.speedMs,
+                    turnSettings,
+                    globalMinM: () => terrain.globalMinM,
+                    params: terrainParams
+                });
             }
         } catch (error) {
             console.warn('terrain analysis failed:', error.message);
@@ -3014,7 +2998,7 @@ function iconKey(filename) {
        dialog say what is wrong. */
     async function checkTerrainOnFlightController(analysis) {
         if (!analysis || !CONFIGURATOR.connectionValid) return;
-        const terrainLegs = analysis.legs.filter(leg => leg && leg.mode !== TerrainMode.OFF);
+        const terrainLegs = terrainLegsOf(analysis);
         if (!terrainLegs.length) return;
 
         const problems = [];
@@ -3029,31 +3013,13 @@ function iconKey(filename) {
         } else if (status.armed) {
             problems.push(i18n.getMessage('missionTerrainFcArmed'));
         } else {
-            // One entry per waypoint at either end of a terrain leg. (A plain list: in this
-            // file `Map` is the OpenLayers map class, not the built-in collection.)
-            const wanted = [];      // { label, lat, lon, plannerM }
-            terrainLegs.forEach(leg => {
-                [leg.index - 1, leg.index].forEach(i => {
-                    const point = analysis.route[i];
-                    const sample = i === 0 ? 0 : analysis.sampling.legs[i].lastSample;
-                    if (!wanted.some(entry => entry.label === point.label)) {
-                        wanted.push({label: point.label, lat: point.lat, lon: point.lon, plannerM: analysis.terrainM[sample]});
-                    }
-                });
-            });
+            // One entry per waypoint at either end of a terrain leg.
+            const wanted = terrainCheckPoints(analysis, terrainLegs);
             const result = await queryTerrainHeights(wanted);
-            const missing = [];
-            const differing = [];
-            wanted.forEach(({label, plannerM}, n) => {
-                const onCard = result ? result.heights[n] : null;
-                if (onCard === null) {
-                    missing.push(label);
-                } else if (plannerM !== null && Math.abs(onCard - plannerM) > 5) {
-                    differing.push(label);
-                } else {
-                    checked++;
-                }
-            });
+            const sorted = sortTerrainCheck(wanted, result);
+            const missing = sorted.missing;
+            const differing = sorted.differing;
+            checked = sorted.checked;
             if (missing.length) problems.push(i18n.getMessage('missionTerrainFcMissing', [missing.join(', ')]));
             if (differing.length) problems.push(i18n.getMessage('missionTerrainFcDiffers', [differing.join(', ')]));
         }
@@ -6566,7 +6532,7 @@ function iconKey(filename) {
                 return;
             }
             const typed = Number(String($(this).val()).trim());
-            if (!Number.isFinite(typed) || typed < MIN_AGL_LOWEST_M || typed > MIN_AGL_HIGHEST_M) {
+            if (!minAglInRange(typed)) {
                 GUI.log(i18n.getMessage('missionDefaultMinAglRange', [String(MIN_AGL_LOWEST_M), String(MIN_AGL_HIGHEST_M)]));
                 pointEditRefused = true;
                 syncTerrainControls(selectedMarker);
@@ -6589,15 +6555,9 @@ function iconKey(filename) {
             }
             const mode = Number($(this).val());
             if (mode === TerrainMode.FOLLOW) {
-                // Follow stores an altitude worked out from the ground height here, so that
-                // height has to come from the same data the flight controller uses.
-                const absolute = missionControlTab.isBitSet(selectedMarker.getP3(), MWNP.P3.ALT_TYPE);
-                let refusal = null;
-                if (selectedMarker.getElevationSource() !== ElevationSource.TER) {
-                    refusal = 'missionTerrainFollowNeedsTerrain';
-                } else if (!absolute && !(homeMarkers.length && HOME.getAlt() != "N/A")) {
-                    refusal = 'missionTerrainFollowNeedsHome';
-                }
+                const refusal = terrainModeRefusal(mode, selectedMarker.getElevationSource() === ElevationSource.TER,
+                    missionControlTab.isBitSet(selectedMarker.getP3(), MWNP.P3.ALT_TYPE),
+                    homeMarkers.length && HOME.getAlt() != "N/A");
                 if (refusal) {
                     GUI.log(i18n.getMessage(refusal));
                     pointEditRefused = true;
