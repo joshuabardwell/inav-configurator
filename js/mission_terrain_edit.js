@@ -8,7 +8,15 @@
  * the caller shows them.
  */
 
-import { MIN_AGL_HIGHEST_M, MIN_AGL_LOWEST_M, TerrainMode } from './mission_terrain.js';
+import {
+    MIN_AGL_HIGHEST_M, MIN_AGL_LOWEST_M, TerrainMode, clearTerrainBits, supportsTerrainOptions
+} from './mission_terrain.js';
+
+/* A waypoint's p3 after its type changed to action: the terrain options only mean
+   something on a waypoint the aircraft flies to, so other types lose them. */
+export function p3AfterTypeChange(action, p3) {
+    return supportsTerrainOptions(action) ? p3 : clearTerrainBits(p3);
+}
 
 /* A minimum height above ground (metres) the planner and terrain_nav_min_agl accept. */
 export function minAglInRange(metres) {

@@ -5,6 +5,7 @@ import vm from 'node:vm';
 import {parse} from 'acorn';
 import {toDisplayUnits, toFieldText} from '../js/unitConversion.js';
 import {globalSettings as displaySettings, UnitType} from '../js/globalSettings.js';
+import {altitudeAfterMoveCm, carriesSpeed, writeDefaults, writeSpeed} from '../js/mission_edit.js';
 
 // Execute the production functions unchanged. The tab normally needs Electron, Vite
 // and an OpenLayers map; only those surrounding services are replaced here.
@@ -12,7 +13,7 @@ const source = readFileSync(process.env.MISSION_CONTROL_SOURCE || new URL('../ta
 const names = new Set(['altitudeToDisplay', 'resolveHomeElevationCm', 'homePositionKey', 'invalidateHomeElevation',
     'applyMissionDefaultsLocked', 'missionWasReplaced', 'collectionChangedSince',
     'settleDraggedWaypoint', 'waypointPositionKey', 'settleLandingApproach',
-    'convertLandingApproach', 'writeDefaultsToWaypoint', 'writeSpeedToWaypoint',
+    'convertLandingApproach', 'writeDefaultsToWaypoint',
     'applySpeedToWaypoints', 'countSpeedWaypoints', 'showLandSpeedNotUpdatedWarning',
     'resolveGroundsForDefaults']);
 const functions = [];
@@ -57,7 +58,7 @@ function harness() {
     const state = {items: [wp], writes: 0};
     const HOME = waypoint(0);
     HOME.setAlt(200);
-    const ctx = vm.createContext({toDisplayUnits, toFieldText, MISSION_UNIT_ALT: 'cm', MISSION_UNIT_SPEED: 'cms', $, HOME, homeMarkers: [{}], homeElevationPosition: null,
+    const ctx = vm.createContext({toDisplayUnits, toFieldText, altitudeAfterMoveCm, carriesSpeed, writeDefaults, writeSpeed, MISSION_UNIT_ALT: 'cm', MISSION_UNIT_SPEED: 'cms', $, HOME, homeMarkers: [{}], homeElevationPosition: null,
         homeElevationRequest: null, pendingWaypointDrags: new WeakMap(),
         landSpeedNotUpdatedModal: null,
         locationLifecycleId: 1, missionControlLocationLifecycleId: 1,

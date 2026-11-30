@@ -5,6 +5,7 @@ import vm from 'node:vm';
 import { parse } from 'acorn';
 import { globalSettings, UnitType } from '../js/globalSettings.js';
 import { fromDisplayUnits, toDisplayUnits, toFieldText } from '../js/unitConversion.js';
+import { parseTypedNumber } from '../js/mission_edit.js';
 
 const source = readFileSync(new URL('../tabs/mission_control.js', import.meta.url), 'utf8');
 const ast = parse(source, { ecmaVersion: 'latest', sourceType: 'module' });
@@ -20,7 +21,7 @@ function visit(node) {
 visit(ast);
 function setup() {
     const fields = new Map();
-    const context = vm.createContext({ fromDisplayUnits, toDisplayUnits, toFieldText,
+    const context = vm.createContext({ fromDisplayUnits, toDisplayUnits, toFieldText, parseTypedNumber,
         MISSION_UNIT_ALT: 'cm', dictOfUnitParameterPoint: { 1: { parameter1: 'cms' } },
         selectedMarker: { getAlt: () => 15240, getP1: () => 500, getP2: () => 7, getP3: () => 0, getAction: () => 1 },
         MWNP: { WPTYPE: { LAND: 8 }, P3: { ALT_TYPE: 1 } },
@@ -30,7 +31,7 @@ function setup() {
             text(value) { fields.set(selector + ':text', value); }
         }; }
     });
-    for (const name of ['parseFieldValue', 'parameterFromDisplay', 'convertCentimetersToMeters', 'altitudeToDisplay', 'altitudeReadout', 'parameterUnit', 'parameterToDisplay', 'readNumericField', 'syncEditPanelWithSelection', 'wpListLabel']) {
+    for (const name of ['toFirmwareUnits', 'parseFieldValue', 'convertCentimetersToMeters', 'altitudeToDisplay', 'altitudeReadout', 'parameterUnit', 'parameterToDisplay', 'readNumericField', 'syncEditPanelWithSelection', 'wpListLabel']) {
         vm.runInContext(functions.get(name), context);
     }
     return { context, fields };
@@ -70,9 +71,9 @@ for (const units of [UnitType.none, UnitType.metric, UnitType.imperial]) {
         const { context } = setup();
         for (const typed of ['abc', '', '   ', 'NaN', 'Infinity', undefined]) {
             assert.equal(context.parseFieldValue(typed, 'cm'), null, String(typed));
-            assert.equal(context.parameterFromDisplay(1, 'parameter1', typed), null, String(typed));
+            assert.equal(context.parseFieldValue(typed, context.parameterUnit(1, 'parameter1')), null, String(typed));
         }
         assert.equal(context.parseFieldValue('30,5', 'cm'), fromDisplayUnits(30.5, 'cm'));
-        assert.equal(context.parameterFromDisplay(6, 'parameter1', '3'), 3);
+        assert.equal(context.parseFieldValue('3', context.parameterUnit(6, 'parameter1')), 3);
     });
 }
