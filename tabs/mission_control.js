@@ -112,6 +112,7 @@ import {
     parametersAfterTypeChange, parseTypedNumber, pointParameterFromText, setBit, switchDatum, usesSeaLevel,
     writeDefaults, writeSpeed
 } from './../js/mission_edit.js';
+import { MapItemKind, missionMapItems } from './../js/mission_lines.js';
 import {
     analyseTerrainRoute, sortTerrainCheck, terrainCheckPoints, terrainLegsOf, terrainRoute
 } from './../js/mission_terrain_route.js';
@@ -4456,57 +4457,15 @@ function iconKey(filename) {
     function repaintLine4Waypoints(mission) {
         const isValidCoordinate = (value) => Array.isArray(value) && value.length === 2 && Number.isFinite(value[0]) && Number.isFinite(value[1]);
 
-        let oldPos,
-            oldAction,
-            poiList = [],
-            oldHeading,
-            lastWaypointLayerNumber = -1,
-            multiMissionWPNum = 0;
-        let activatePoi = false;
-        let activateHead = false;
+        // Which lines and marks exist, and how each looks, is js/mission_lines.js's rule
+        // (shared with the ATAK plugin); here they are only placed on the map.
+        const toMap = (end) => end ? fromLonLat([end.lon / 10000000, end.lat / 10000000]) : undefined;
         $('#missionDistance').text(missionDistanceText(0));
         cleanLines();
-        mission.get().forEach(function (element) {
-            if (!element.isAttached()) {
-                let coord = fromLonLat([element.getLonMap(), element.getLatMap()]);
-                if (element.getAction() == 5) {
-                    // If action is Set_POI, increment counter of POI
-                    poiList.push(element.getNumber());
-                    activatePoi = true;
-                    activateHead = false;
-                }
-                else {
-                    // If classic WPs, draw standard line in-between
-                    if (typeof oldPos !== 'undefined' && activatePoi != true && activateHead != true){
-                        paintLine(oldPos, coord, element.getNumber());
-                    }
-                    // If one is POI, draw orange line in-between and modulate dashline each time a new POI is defined
-                    else if (typeof oldPos !== 'undefined' && activatePoi == true && activateHead != true) {
-                        if ((poiList.length % 2) == 0) {
-                            paintLine(oldPos, coord, element.getNumber(), '#ffb725', 5);
-                        }
-                        else {
-                            paintLine(oldPos, coord, element.getNumber(), '#ffb725');
-                        }
-                    }
-                    // If one is SET_HEAD, draw labelled line in-between with heading value
-                    else if (typeof oldPos !== 'undefined' && activatePoi != true && activateHead == true) {
-                        paintLine(oldPos, coord, element.getNumber(), '#1497f1', 0, String(oldHeading)+"°");
-                    }
-
-                    if (element.getEndMission() == 0xA5) {
-                        oldPos = undefined;
-                        activatePoi = false;
-                        activateHead = false;
-                        multiMissionWPNum = element.getNumber() + 1;
-                    } else {
-                        oldPos = coord;
-                        lastWaypointLayerNumber = element.getLayerNumber();
-                    }
-                }
-            }
-            else if (element.isAttached()) {
-                if (element.getAction() == MWNP.WPTYPE.RTH && isValidCoordinate(oldPos)) {
+        missionMapItems(mission.get()).forEach(function (item) {
+            if (item.kind == MapItemKind.RTH_MARKER) {
+                const anchor = toMap(item.at);
+                if (isValidCoordinate(anchor)) {
                     // RTH marker
                     // RTH marker as SVG
                     const markerOpacity = 0.85;
@@ -4514,7 +4473,7 @@ function iconKey(filename) {
                         '<circle cx="12" cy="12" r="10" fill="#00c850" stroke="#fff" stroke-width="2"/>' +
                         '<text x="12" y="15" text-anchor="middle" font-size="7" font-family="sans-serif" font-weight="bold" fill="#fff">RTH</text>' +
                         '</svg>';
-                    const rthMarker = new Feature({ geometry: new Point(oldPos) });
+                    const rthMarker = new Feature({ geometry: new Point(anchor) });
                     rthMarker.setStyle(new Style({
                         image: new Icon({
                             src: 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(rthSvg),
@@ -4526,79 +4485,61 @@ function iconKey(filename) {
                     const rthLayer = new VectorLayer({ source: rthSource, zIndex: 99 });
                     rthLayer.kind = "rth";
                     rthLayer.selection = false;
-                    rthLayer.parentLayerNumber = lastWaypointLayerNumber;
+                    rthLayer.parentLayerNumber = item.parentLayerNumber;
                     lines.push(rthLayer);
                     map.addLayer(rthLayer);
                 }
-                else if (element.getAction() == MWNP.WPTYPE.JUMP) {
-                    let jumpWPIndex = multiMissionWPNum + element.getP1();
-                    let coord = fromLonLat([mission.getWaypoint(jumpWPIndex).getLonMap(), mission.getWaypoint(jumpWPIndex).getLatMap()]);
-                    paintLine(oldPos, coord, element.getNumber(), '#e935d6', 5, "Repeat x"+(element.getP2() == -1 ? " infinite" : String(element.getP2())), false, true);
-                }
-                // If classic WPs is defined with a heading = -1, change Boolean for POI to false. If it is defined with a value different from -1, activate Heading boolean
-                else if (element.getAction() == MWNP.WPTYPE.SET_HEAD) {
-                    if (element.getP1() == -1) {
-                        activatePoi = false;
-                        activateHead = false;
-                        oldHeading = 'undefined'
-                    }
-                    else if (element.getP1() !== undefined && element.getP1() != -1) {
-                        activatePoi = false;
-                        activateHead = true;
-                        oldHeading = String(element.getP1());
+            }
+            else if (item.kind == MapItemKind.HEADING_MARKER) {
+                // Black circle with white arrow pointing in the heading direction
+                const anchor = toMap(item.at);
+                if (isValidCoordinate(anchor)) {
+                    const headingDeg = item.heading;
+                    // SVG: circle stays fixed, arrow rotates around center via SVG transform
+                    const markerOpacity = 0.85;
 
-                        // Black circle with white arrow pointing in the heading direction
-                        if (isValidCoordinate(oldPos)) {
-                            const headingDeg = element.getP1();
-                            // SVG: circle stays fixed, arrow rotates around center via SVG transform
-                            const markerOpacity = 0.85;
-
-                            const arrowSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" opacity="' + markerOpacity + '">'
-                            + '<circle cx="12" cy="12" r="10" fill="#222" stroke="#fff" stroke-width="2"/>'
-                            + '<line x1="12" y1="2.71" x2="12" y2="12" stroke="#fff" stroke-width="1" transform="rotate(' + headingDeg + ' 12 12)"/>'
-                            + '<path d="M12 2.5 L15 8.5 L12 6.5 L9 8.5 Z" fill="#fff" transform="rotate(' + headingDeg + ' 12 12)"/>'
-                            + '<circle cx="12" cy="12" r="0.9" fill="#fff"/>'
-                            + '</svg>';
-                            const headMarker = new Feature({ geometry: new Point(oldPos) });
-                            headMarker.setStyle([
-                                new Style({
-                                    image: new Icon({
-                                        src: 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(arrowSvg),
-                                        scale: 1,
-                                        displacement: [MARKER_ICON_OFFSET_X, -MARKER_ICON_OFFSET_Y],
-                                    }),
-                                }),
-                                new Style({
-                                    text: new Text({
-                                        text: headingDeg + '\u00B0',
-                                        font: 'bold 9px sans-serif',
-                                        offsetX: MARKER_ICON_OFFSET_X,
-                                        offsetY: MARKER_ICON_OFFSET_Y + 18,
-                                        fill: new Fill({ color: '#222' }),
-                                        stroke: new Stroke({ color: '#fff', width: 3 }),
-                                    }),
-                                }),
-                            ]);
-                            const headSource = new VectorSource({ features: [headMarker] });
-                            const headLayer = new VectorLayer({ source: headSource, zIndex: 99 });
-                            headLayer.kind = "heading";
-                            headLayer.selection = false;
-                            headLayer.parentLayerNumber = lastWaypointLayerNumber;
-                            lines.push(headLayer);
-                            map.addLayer(headLayer);
-                        }
-                    }
-                }
-
-                if (element.getEndMission() == 0xA5) {
-                    oldPos = undefined;
-                    activatePoi = false;
-                    activateHead = false;
-                    multiMissionWPNum = element.getNumber() + 1;
+                    const arrowSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" opacity="' + markerOpacity + '">'
+                    + '<circle cx="12" cy="12" r="10" fill="#222" stroke="#fff" stroke-width="2"/>'
+                    + '<line x1="12" y1="2.71" x2="12" y2="12" stroke="#fff" stroke-width="1" transform="rotate(' + headingDeg + ' 12 12)"/>'
+                    + '<path d="M12 2.5 L15 8.5 L12 6.5 L9 8.5 Z" fill="#fff" transform="rotate(' + headingDeg + ' 12 12)"/>'
+                    + '<circle cx="12" cy="12" r="0.9" fill="#fff"/>'
+                    + '</svg>';
+                    const headMarker = new Feature({ geometry: new Point(anchor) });
+                    headMarker.setStyle([
+                        new Style({
+                            image: new Icon({
+                                src: 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(arrowSvg),
+                                scale: 1,
+                                displacement: [MARKER_ICON_OFFSET_X, -MARKER_ICON_OFFSET_Y],
+                            }),
+                        }),
+                        new Style({
+                            text: new Text({
+                                text: headingDeg + '\u00B0',
+                                font: 'bold 9px sans-serif',
+                                offsetX: MARKER_ICON_OFFSET_X,
+                                offsetY: MARKER_ICON_OFFSET_Y + 18,
+                                fill: new Fill({ color: '#222' }),
+                                stroke: new Stroke({ color: '#fff', width: 3 }),
+                            }),
+                        }),
+                    ]);
+                    const headSource = new VectorSource({ features: [headMarker] });
+                    const headLayer = new VectorLayer({ source: headSource, zIndex: 99 });
+                    headLayer.kind = "heading";
+                    headLayer.selection = false;
+                    headLayer.parentLayerNumber = item.parentLayerNumber;
+                    lines.push(headLayer);
+                    map.addLayer(headLayer);
                 }
             }
-            if (element.getAction() == MWNP.WPTYPE.LAND) {
-                addFwApproach(element.getLonMap(), element.getLatMap(), FC.FW_APPROACH.get()[FC.SAFEHOMES.getMaxSafehomeCount() + element.getMultiMissionIdx()], lines);
+            else if (item.kind == MapItemKind.LAND_APPROACH) {
+                addFwApproach(item.at.lon / 10000000, item.at.lat / 10000000, FC.FW_APPROACH.get()[FC.SAFEHOMES.getMaxSafehomeCount() + item.multiMissionIdx], lines);
+            }
+            else {
+                // A leg, POI leg, heading leg or JUMP line. A JUMP's missing end goes in as
+                // undefined, so paintLine throws there as the old loop did.
+                paintLine(toMap(item.from), toMap(item.to), item.pos2ID, item.color, item.lineDash, item.text, item.selection, item.arrow);
             }
         });
         let lengthMission = mission.getDistance(true);
