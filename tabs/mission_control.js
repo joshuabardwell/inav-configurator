@@ -109,8 +109,8 @@ import { altitudeOnDatumCm, landingApproachOnDatum } from './../js/mission_datum
 import {
     altitudeAfterMoveCm, altitudeFromClearanceCm, carriesSpeed, deleteCheck, dropWithAttached, isBitSet,
     keepAboveGround, newWaypointFields, optionP1FromField, optionP2FromField, optionRowDefaults,
-    parametersAfterTypeChange, parseTypedNumber, pointParameterFromText, setBit, switchDatum, usesSeaLevel,
-    writeDefaults, writeSpeed
+    parametersAfterTypeChange, parseTypedNumber, pointParameterFromText, pointParameterLabels, setBit, switchDatum,
+    usesSeaLevel, writeDefaults, writeSpeed
 } from './../js/mission_edit.js';
 import { MapItemKind, missionMapItems } from './../js/mission_lines.js';
 import {
@@ -173,16 +173,7 @@ const MISSION_UNIT_SPEED = 'cms';
 const MISSION_UNIT_DIST = 'm';
 
 // Dictionary of Parameter 1,2,3 definition depending on type of action selected (refer to MWNP.WPTYPE)
-var dictOfLabelParameterPoint = {
-    1:  {parameter1: 'Speed', parameter2: '', parameter3: 'Sea level Ref'},
-    2:  {parameter1: '', parameter2: '', parameter3: ''},
-    3:  {parameter1: 'Wait time (s)', parameter2: 'Speed', parameter3: 'Sea level Ref'},
-    4:  {parameter1: 'Force land (non zero)', parameter2: '', parameter3: ''},
-    5:  {parameter1: '', parameter2: '', parameter3: ''},
-    6:  {parameter1: 'Target WP number', parameter2: 'Number of repeat (-1: infinite)', parameter3: ''},
-    7:  {parameter1: 'Heading (deg)', parameter2: '', parameter3: ''},
-    8:  {parameter1: 'Speed', parameter2: '', parameter3: 'Sea level Ref'}
-};
+var dictOfLabelParameterPoint = pointParameterLabels;
 
 // Parameters that carry a firmware value which has to follow the unit
 // setting. Their unit is appended to the label above and the field is
