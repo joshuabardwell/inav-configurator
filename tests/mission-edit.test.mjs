@@ -7,7 +7,8 @@ import {
     altitudeAfterMoveCm, altitudeFromClearanceCm, canAddRecord, carriesSpeed, checkLatLon, deleteCheck,
     dropWithAttached, endsBelowGround, groundClearanceM, isBitSet, keepAboveGround, newWaypointFields,
     optionP1FromField, optionP2FromField, optionRowDefaults, parametersAfterTypeChange, parseTypedNumber,
-    pointParameterFromText, setBit, switchDatum, usesSeaLevel, writeDefaults, writeSpeed
+    pointParameterFromText, pointParameterLabels, setBit, shownParameters, switchDatum, usesSeaLevel, writeDefaults,
+    writeSpeed
 } from '../js/mission_edit.js';
 
 /* The JUMP, POI and delete rules run against the real WaypointCollection. Its imports
@@ -242,6 +243,60 @@ describe('parametersAfterTypeChange', () => {
     test('a type kept (a second LAND refused) resets as the tab always did', () => {
         assert.deepEqual(parametersAfterTypeChange(POSHOLD_TIME, POSHOLD_TIME, 30, 500), { p1: 0, p2: 0 });
         assert.deepEqual(parametersAfterTypeChange(WAYPOINT, WAYPOINT, 500, 7), { p1: 500, p2: 7 });
+    });
+});
+
+describe('pointParameterLabels and shownParameters', () => {
+    // The tab's table as it was before it moved here: every type, every label.
+    const before = {
+        [WAYPOINT]:      ['Speed', '', 'Sea level Ref'],
+        [POSHOLD_UNLIM]: ['', '', ''],
+        [POSHOLD_TIME]:  ['Wait time (s)', 'Speed', 'Sea level Ref'],
+        [RTH]:           ['Force land (non zero)', '', ''],
+        [SET_POI]:       ['', '', ''],
+        [JUMP]:          ['Target WP number', 'Number of repeat (-1: infinite)', ''],
+        [SET_HEAD]:      ['Heading (deg)', '', ''],
+        [LAND]:          ['Speed', '', 'Sea level Ref']
+    };
+
+    test('the labels of every type, in the order the tab walks them', () => {
+        assert.deepEqual(Object.keys(pointParameterLabels), Object.keys(before));
+        for (const [action, labels] of Object.entries(before)) {
+            assert.deepEqual(Object.keys(pointParameterLabels[action]), ['parameter1', 'parameter2', 'parameter3'], action);
+            assert.deepEqual(Object.values(pointParameterLabels[action]), labels, action);
+        }
+    });
+
+    test('the sea-level switch: WAYPOINT, POSHOLD_TIME and LAND only', () => {
+        assert.deepEqual(shownParameters(WAYPOINT), { p1: true, p2: false, p3: true });
+        assert.deepEqual(shownParameters(POSHOLD_TIME), { p1: true, p2: true, p3: true });
+        assert.deepEqual(shownParameters(LAND), { p1: true, p2: false, p3: true });
+        assert.deepEqual(shownParameters(SET_POI), { p1: false, p2: false, p3: false });
+        assert.deepEqual(shownParameters(POSHOLD_UNLIM), { p1: false, p2: false, p3: false });
+    });
+
+    test('option rows: JUMP has p1 and p2, SET_HEAD and RTH p1 only', () => {
+        assert.deepEqual(shownParameters(JUMP), { p1: true, p2: true, p3: false });
+        assert.deepEqual(shownParameters(SET_HEAD), { p1: true, p2: false, p3: false });
+        assert.deepEqual(shownParameters(RTH), { p1: true, p2: false, p3: false });
+    });
+
+    test('a field is shown exactly where it has a label, and a number key works as a string key', () => {
+        for (const [action, labels] of Object.entries(before)) {
+            assert.deepEqual(shownParameters(Number(action)), { p1: labels[0] !== '', p2: labels[1] !== '', p3: labels[2] !== '' });
+            assert.deepEqual(shownParameters(action), shownParameters(Number(action)));
+        }
+    });
+
+    test('an action not in the table has no fields', () => {
+        for (const action of [0, 9, 255, -1, 'toString', undefined, null]) {
+            assert.equal(shownParameters(action), null, String(action));
+        }
+    });
+
+    test('the table cannot be changed by a caller', () => {
+        assert.ok(Object.isFrozen(pointParameterLabels));
+        assert.ok(Object.values(pointParameterLabels).every(Object.isFrozen));
     });
 });
 

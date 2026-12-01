@@ -166,6 +166,30 @@ export function checkLatLon(latDeg, lonDeg) {
 
 // ─── Waypoint type and parameters ────────────────────────────────────────────
 
+/* The parameter fields of each waypoint type (keys: MWNP.WPTYPE values): the label of
+   p1, p2 and p3, '' where the type has no such field. p3's field is the "Sea level Ref"
+   switch of the edit box; an option row (JUMP, SET_HEAD, RTH) has fields for p1 and p2
+   only, and a field with no label is disabled there. */
+export const pointParameterLabels = Object.freeze({
+    1:  Object.freeze({parameter1: 'Speed', parameter2: '', parameter3: 'Sea level Ref'}),
+    2:  Object.freeze({parameter1: '', parameter2: '', parameter3: ''}),
+    3:  Object.freeze({parameter1: 'Wait time (s)', parameter2: 'Speed', parameter3: 'Sea level Ref'}),
+    4:  Object.freeze({parameter1: 'Force land (non zero)', parameter2: '', parameter3: ''}),
+    5:  Object.freeze({parameter1: '', parameter2: '', parameter3: ''}),
+    6:  Object.freeze({parameter1: 'Target WP number', parameter2: 'Number of repeat (-1: infinite)', parameter3: ''}),
+    7:  Object.freeze({parameter1: 'Heading (deg)', parameter2: '', parameter3: ''}),
+    8:  Object.freeze({parameter1: 'Speed', parameter2: '', parameter3: 'Sea level Ref'})
+});
+
+/* Which parameter fields a waypoint type shows: { p1, p2, p3 } (p3: the sea-level
+   switch), each true where pointParameterLabels has a label. null for an action that
+   is not in the table. */
+export function shownParameters(action) {
+    if (!Object.prototype.hasOwnProperty.call(pointParameterLabels, action)) return null;
+    const labels = pointParameterLabels[action];
+    return { p1: labels.parameter1 !== '', p2: labels.parameter2 !== '', p3: labels.parameter3 !== '' };
+}
+
 /* p1 and p2 after a waypoint's type changed from oldAction to newAction. The
    speed moves with the type between WAYPOINT (p1) and POSHOLD_TIME (p2), where
    the hold time starts at 0. A SET_POI, POSHOLD_TIME or LAND otherwise starts
