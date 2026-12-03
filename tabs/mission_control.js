@@ -100,10 +100,11 @@ import { TurnMode, routeTurnSweeps, turnGround } from './../js/mission_turn.js';
 import { missionFromXml, missionToXml, parseMissionXml } from './../js/mission_file.js';
 import { altitudeOnDatumCm, landingApproachOnDatum } from './../js/mission_datum.js';
 import {
-    altitudeAfterMoveCm, altitudeFromClearanceCm, carriesSpeed, deleteCheck, dropWithAttached, isBitSet,
+    altitudeAfterMoveCm, altitudeFromClearanceCm, carriesSpeed, defaultsAltitudeNeedsTerrain, defaultsGotGrounds,
+    defaultsGroundsWanted, defaultsPlan, defaultsTerrainM, defaultsWithoutGrounds, deleteCheck, dropWithAttached, isBitSet,
     keepAboveGround, newWaypointFields, optionP1FromField, optionP2FromField, optionRowDefaults,
     parametersAfterTypeChange, parseTypedNumber, pointParameterFromText, pointParameterLabels, setBit, switchDatum,
-    usesSeaLevel, writeDefaults, writeSpeed
+    takeDefaultsTerrain, usesSeaLevel, writeDefaults, writeSpeed
 } from './../js/mission_edit.js';
 import { MapItemKind, missionMapItems } from './../js/mission_lines.js';
 import {
@@ -879,8 +880,7 @@ async function fetchWaypointElevations(waypoints) {
         console.warn('elevation lookup failed:', error.message);
         return null;
     }
-    const elevations = results.map(result => result.elevation);
-    return elevations.includes(null) ? null : elevations;
+    return defaultsTerrainM(results.map(result => result.elevation));
 }
 let mission3DViewer = null;
 
@@ -4972,41 +4972,26 @@ function iconKey(filename) {
         return written.belowGround;
     }
 
-    /* Fetches the ground levels the requested changes need. Two different grounds serve
-       two different jobs: converting the reference shifts every altitude by the datum
-       offset, and home is that offset when known, which keeps the flown path identical;
-       the default altitude is a height above the ground each waypoint flies over, so it
-       always measures from the terrain under that waypoint. */
+    /* Fetches the ground levels the requested changes need; which ones, and whether what
+       came back is enough, are the edit module's rules (defaultsGroundsWanted,
+       defaultsAltitudeNeedsTerrain, takeDefaultsTerrain, defaultsGotGrounds). */
     async function resolveGroundsForDefaults(waypoints, plan, onAltitudeUnavailable) {
-        if (plan.switchMoved) {
+        const wanted = defaultsGroundsWanted(plan);
+        if (wanted.home) {
             plan.homeCm = await resolveHomeElevationCm();
         }
 
-        const altitudeNeedsTerrain = plan.applyAlt && (plan.switchMoved
-            ? plan.toAbsolute
-            : waypoints.some(wp => missionControlTab.isBitSet(wp.getP3(), MWNP.P3.ALT_TYPE)));
+        const altitudeNeedsTerrain = defaultsAltitudeNeedsTerrain(waypoints, plan);
 
-        // The below-ground warning is judged against the ground each waypoint flies over,
-        // so the terrain is worth having whenever altitudes move at all: a save that only
-        // switches the reference would otherwise be judged against home and stay quiet
-        // about a waypoint sitting inside its own hill.
-        if (plan.switchMoved || plan.applyAlt) {
+        if (wanted.terrain) {
             const terrain = await fetchWaypointElevations(waypoints);
-            if (terrain) {
-                plan.terrainCm = terrain.map(e => e * 100);
-                waypoints.forEach((wp, i) => rememberTerrain(wp, terrain[i]));
-            } else if (altitudeNeedsTerrain) {
-                // without terrain the altitude cannot be placed above it; the switch and
-                // the speed still go ahead
-                plan.applyAlt = false;
+            if (terrain) waypoints.forEach((wp, i) => rememberTerrain(wp, terrain[i]));
+            if (takeDefaultsTerrain(plan, terrain, altitudeNeedsTerrain).altitudeUnavailable) {
                 onAltitudeUnavailable();
             }
         }
 
-        // A LAND approach also needs local terrain; do not leave it on a different
-        // reference from its waypoint when that lookup fails.
-        const landingNeedsTerrain = waypoints.some(wp => wp.getAction() == MWNP.WPTYPE.LAND);
-        return !plan.switchMoved || (plan.homeCm !== null && (!landingNeedsTerrain || plan.terrainCm !== null));
+        return defaultsGotGrounds(waypoints, plan);
     }
 
     function showLandSpeedNotUpdatedWarning() {
@@ -5037,14 +5022,7 @@ function iconKey(filename) {
            touched. After a waypoint has been dragged or edited by hand, pressing save is
            how the pilot puts the whole mission back onto the defaults - a button that
            quietly does nothing because the field still reads the same is no help. */
-        const plan = {
-            toAbsolute: $('#MPapplySlrValue').prop('checked'),
-            speedChanged: true,
-            applyAlt: true,
-            homeCm: null,
-            terrainCm: null,
-        };
-        plan.switchMoved = plan.toAbsolute !== seaLevelSwitchOnOpen;
+        const plan = defaultsPlan($('#MPapplySlrValue').prop('checked'), seaLevelSwitchOnOpen);
 
         const waypoints = wpListSelectableWaypoints();
         if (!waypoints.length) {
@@ -5089,8 +5067,8 @@ function iconKey(filename) {
         }
 
         if (!gotGrounds) {
-            // The speed needs no ground levels, so it is still written
-            if (plan.speedChanged) {
+            const fallback = defaultsWithoutGrounds(plan);
+            if (fallback.speed) {
                 applySpeedToWaypoints(waypoints);
                 mission.update(singleMissionActive());
                 syncEditPanelWithSelection();
@@ -5099,9 +5077,9 @@ function iconKey(filename) {
                 GUI.log(i18n.getMessage('missionApplySpeedApplied', [String(countSpeedWaypoints(waypoints))]));
                 if (hasLandWaypoint) showLandSpeedNotUpdatedWarning();
             }
-            if (plan.applyAlt) revertAltitude();
-            changeSwitch($('#MPapplySlrValue'), seaLevelSwitchOnOpen);
-            GUI.log(i18n.getMessage('missionApplyNoElevation'));
+            if (fallback.revertAltitude) revertAltitude();
+            if (fallback.revertSwitch) changeSwitch($('#MPapplySlrValue'), seaLevelSwitchOnOpen);
+            GUI.log(i18n.getMessage(fallback.refusal));
             return;
         }
 
