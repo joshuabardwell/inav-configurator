@@ -9,23 +9,26 @@
  */
 
 /* The waypoint's altitude on its new datum, keeping the ground clearance it was
-   given. Relative to home it is measured from the home elevation; when that is
-   not known (not a number) the waypoint's own ground stands in for it. */
+   given, in whole centimetres as the wire record holds it. Relative to home it is
+   measured from the home elevation; when that is not known (not a number) the
+   waypoint's own ground stands in for it. */
 export function altitudeOnDatumCm(toAbsolute, groundClearanceCm, elevationAtWP, elevationAtHome) {
     if (toAbsolute) {
-        return groundClearanceCm + elevationAtWP * 100;
+        return Math.round(groundClearanceCm + elevationAtWP * 100);
     }
     if (isNaN(elevationAtHome)) {
         elevationAtHome = elevationAtWP;
     }
-    return groundClearanceCm + 100 * (elevationAtWP - elevationAtHome);
+    return Math.round(groundClearanceCm + 100 * (elevationAtWP - elevationAtHome));
 }
 
 /* A landing's approach and landing altitudes when its waypoint changes datum.
    approach is { approachAltAsl, landAltAsl, isSeaLevelRef, elevation } (cm;
    elevation is the ground the altitudes were measured over when they were held
    against the sea). Returns the same fields for the new datum, measured over
-   the waypoint's ground (elevationAtWP, metres). */
+   the waypoint's ground (elevationAtWP, metres). The two altitudes are whole
+   centimetres, as the approach record holds them; elevation is the ground as
+   given (it stays in the planner and is not sent). */
 export function landingApproachOnDatum(approach, toAbsolute, elevationAtWP) {
     let oldElevation = 0;
     if (approach.isSeaLevelRef) {
@@ -41,8 +44,8 @@ export function landingApproachOnDatum(approach, toAbsolute, elevationAtWP) {
         landAltAsl = approach.landAltAsl - elevationAtWP * 100;
     }
     return {
-        approachAltAsl,
-        landAltAsl,
+        approachAltAsl: Math.round(approachAltAsl),
+        landAltAsl: Math.round(landAltAsl),
         elevation: elevationAtWP * 100,
         isSeaLevelRef: toAbsolute ? 1 : 0
     };

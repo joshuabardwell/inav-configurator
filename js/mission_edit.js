@@ -64,8 +64,9 @@ export function altitudeFromClearanceCm(clearanceM, absolute, elevationM, homeEl
    the default altitude over the ground, relative to home to the fallback clearance
    over the ground (the default altitude when the fallback is not a number).
    Nothing is judged when the elevation is unknown or a relative altitude has no
-   home. Returns the altitude, whether it was below ground, and the clearance of
-   the returned altitude (null: relative without home). */
+   home. A raised altitude is whole centimetres, as the wire record holds it.
+   Returns the altitude, whether it was below ground, and the clearance of the
+   returned altitude (null: relative without home). */
 export function keepAboveGround({ altCm, absolute, elevationM, homeElevationM = null, keepAltCm = null,
     fallbackClearanceCm, defaultAltCm }) {
     let altitude = altCm;
@@ -75,7 +76,7 @@ export function keepAboveGround({ altCm, absolute, elevationM, homeElevationM = 
     if (absolute) {
         if (altCm < 100 * elevationM) {
             belowGround = true;
-            altitude = keep ? keepAltCm : defaultAltCm + 100 * elevationM;
+            altitude = keep ? keepAltCm : Math.round(defaultAltCm + 100 * elevationM);
         }
     } else if (!homeUnknown(homeElevationM)) {
         if ((altCm / 100 + homeElevationM) < elevationM) {
@@ -84,7 +85,7 @@ export function keepAboveGround({ altCm, absolute, elevationM, homeElevationM = 
                 altitude = keepAltCm;
             } else {
                 const clearanceCm = isNaN(fallbackClearanceCm) ? defaultAltCm : fallbackClearanceCm;
-                altitude = clearanceCm + 100 * (elevationM - homeElevationM);
+                altitude = Math.round(clearanceCm + 100 * (elevationM - homeElevationM));
             }
         }
     }
@@ -417,4 +418,77 @@ export function writeDefaults(wp, index, plan, defaults) {
     if (plan.speedChanged) writeSpeed(wp, defaults.speed);
 
     return { datumMoved, belowGround: endsBelowGround(wp, index, plan) };
+}
+
+// ─── Saving the mission defaults: the plan and its grounds ───────────────────
+
+/* The plan of a Save of the mission defaults, as writeDefaults takes it. Saving writes
+   the default altitude and speed whether or not the fields were touched: after a
+   waypoint was dragged or edited by hand, Save is how the whole mission goes back onto
+   the defaults. The sea-level switch has moved when it now says otherwise than when the
+   defaults were opened (switchOnOpen); then every waypoint changes datum. homeCm and
+   terrainCm start unknown (null) and are filled in from the grounds obtained. */
+export function defaultsPlan(toAbsolute, switchOnOpen) {
+    const plan = { toAbsolute, speedChanged: true, applyAlt: true, homeCm: null, terrainCm: null };
+    plan.switchMoved = plan.toAbsolute !== switchOnOpen;
+    return plan;
+}
+
+/* The grounds a plan asks for. Two grounds serve two jobs: converting the datum shifts
+   every altitude by home's elevation (home: the switch moved), which keeps the flown
+   path the same; the default altitude is a height over the ground each waypoint flies
+   over, and the below-ground warning is judged against that ground, so the terrain under
+   every waypoint is asked whenever altitudes move at all (terrain). */
+export function defaultsGroundsWanted(plan) {
+    return { home: !!plan.switchMoved, terrain: !!(plan.switchMoved || plan.applyAlt) };
+}
+
+/* Whether the default altitude cannot be written without the terrain under the
+   waypoints: the switch moved to sea level, or, with the switch where it was, any
+   waypoint is on sea level. Asked before the terrain is looked up. */
+export function defaultsAltitudeNeedsTerrain(waypoints, plan) {
+    return !!(plan.applyAlt && (plan.switchMoved
+        ? plan.toAbsolute
+        : waypoints.some(wp => isSeaLevel(wp.getP3()))));
+}
+
+/* The terrain for the defaults from one lookup of every waypoint's ground (metres in
+   waypoint order, null where there is none): all of them, or null when any is missing. */
+export function defaultsTerrainM(elevations) {
+    return elevations.includes(null) ? null : elevations;
+}
+
+/* The terrain looked up (defaultsTerrainM's answer: metres per waypoint, or null) into
+   the plan as terrainCm. Without it, an altitude that needs it (altitudeNeedsTerrain,
+   from defaultsAltitudeNeedsTerrain) is dropped from the plan, and the switch and the
+   speed still go ahead. Answers { altitudeUnavailable }: true when the altitude was
+   dropped, with refusal 'missionApplyNoElevation' for the caller to show; the caller
+   also puts the default altitude back, so the next Save can try again. */
+export function takeDefaultsTerrain(plan, terrainM, altitudeNeedsTerrain) {
+    if (terrainM) {
+        plan.terrainCm = terrainM.map(e => e * 100);
+        return { altitudeUnavailable: false };
+    }
+    if (altitudeNeedsTerrain) {
+        plan.applyAlt = false;
+        return { altitudeUnavailable: true, refusal: 'missionApplyNoElevation' };
+    }
+    return { altitudeUnavailable: false };
+}
+
+/* Whether the grounds obtained are enough to write the plan. With the switch where it
+   was, always. A moved switch converts by home's elevation, so it needs homeCm; with a
+   LAND in the mission it also needs the terrain, since the approach must not be left on
+   a different datum from its waypoint. */
+export function defaultsGotGrounds(waypoints, plan) {
+    const landingNeedsTerrain = waypoints.some(wp => wp.getAction() == MWNP.WPTYPE.LAND);
+    return !plan.switchMoved || (plan.homeCm !== null && (!landingNeedsTerrain || plan.terrainCm !== null));
+}
+
+/* What a Save does when the grounds are not enough (defaultsGotGrounds false): the
+   speed is still written (speed: the plan writes one; it needs no ground), the default
+   altitude is put back when the plan meant to write it (revertAltitude), the switch goes
+   back to where it was (revertSwitch), and the refusal is shown. */
+export function defaultsWithoutGrounds(plan) {
+    return { speed: !!plan.speedChanged, revertAltitude: !!plan.applyAlt, revertSwitch: true, refusal: 'missionApplyNoElevation' };
 }

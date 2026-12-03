@@ -8,7 +8,8 @@ import {
     dropWithAttached, endsBelowGround, groundClearanceM, isBitSet, keepAboveGround, newWaypointFields,
     optionP1FromField, optionP2FromField, optionRowDefaults, parametersAfterTypeChange, parseTypedNumber,
     pointParameterFromText, pointParameterLabels, setBit, shownParameters, switchDatum, usesSeaLevel, writeDefaults,
-    writeSpeed
+    writeSpeed, defaultsPlan, defaultsGroundsWanted, defaultsAltitudeNeedsTerrain, defaultsTerrainM, takeDefaultsTerrain,
+    defaultsGotGrounds, defaultsWithoutGrounds
 } from '../js/mission_edit.js';
 
 /* The JUMP, POI and delete rules run against the real WaypointCollection. Its imports
@@ -122,6 +123,36 @@ describe('keepAboveGround', () => {
             { altCm: -90000, belowGround: false, clearanceM: null });
     });
 
+    test('a raised altitude is whole centimetres: the 0.1 m home that gave 18509.999999999993', () => {
+        // 5000 + 100 * (1477 - 1341.9) is 18509.999999999993 in floating point
+        assert.equal(keepAboveGround({ ...base, altCm: 1000, absolute: false, elevationM: 1477, homeElevationM: 1341.9 }).altCm, 18510);
+        assert.equal(keepAboveGround({ ...base, altCm: 1000, absolute: false, elevationM: 1477, homeElevationM: 1341.9,
+            fallbackClearanceCm: 5000 }).altCm, 18510);
+    });
+
+    test('a raised altitude is whole centimetres over a ground that is not a multiple of 0.1 m', () => {
+        const ground = 1341.5550433742055;
+        assert.equal(keepAboveGround({ ...base, altCm: 0, absolute: true, elevationM: ground }).altCm, 139156);
+        assert.equal(keepAboveGround({ ...base, altCm: 0, absolute: false, elevationM: ground, homeElevationM: 1300.2 }).altCm,
+            Math.round(5000 + 100 * (ground - 1300.2)));
+        for (const elevationM of [ground, 1341.9, 1602.4, 2022.8, 606.0723332722991]) {
+            for (const homeElevationM of [ground, 1341.9, 0.05, 100.123456789]) {
+                for (const fallbackClearanceCm of [NaN, 3000, 4999.5, 1234.5678]) {
+                    for (const absolute of [true, false]) {
+                        const checked = keepAboveGround({ ...base, altCm: -100000, absolute, elevationM, homeElevationM, fallbackClearanceCm });
+                        assert.equal(checked.belowGround, true);
+                        assert.ok(Number.isInteger(checked.altCm), JSON.stringify({ elevationM, homeElevationM, fallbackClearanceCm, absolute, checked }));
+                    }
+                }
+            }
+        }
+    });
+
+    test('a kept altitude and one above the ground are returned as given', () => {
+        assert.equal(keepAboveGround({ ...base, altCm: 0, absolute: true, elevationM: 1341.5550433742055, keepAltCm: 7000.25 }).altCm, 7000.25);
+        assert.equal(keepAboveGround({ ...base, altCm: 200000.5, absolute: true, elevationM: 1341.5550433742055 }).altCm, 200000.5);
+    });
+
     test('an unknown elevation is not judged; the clearance is NaN, as the tab always showed', () => {
         for (const absolute of [true, false]) {
             const checked = keepAboveGround({ ...base, altCm: -90000, absolute, elevationM: 'N/A', homeElevationM: 250 });
@@ -178,6 +209,13 @@ describe('newWaypointFields', () => {
         assert.equal(fields.altCm, Math.round(5000 + 312.4 * 100));
         assert.equal(fields.seaLevel, true);
         assert.equal(newWaypointFields({ ...defaults, elevationM: '312.4', seaLevel: true }).altCm, 36240);
+    });
+
+    test('raised over a ground that is not a multiple of 0.1 m: whole centimetres', () => {
+        const fields = newWaypointFields({ ...defaults, elevationM: 1477, homeElevationM: 1341.9, fallbackClearanceCm: NaN });
+        assert.equal(fields.altCm, 18510);
+        const odd = newWaypointFields({ ...defaults, elevationM: 1500.123456789, homeElevationM: 1341.5550433742055, fallbackClearanceCm: NaN });
+        assert.equal(odd.altCm, Math.round(5000 + 100 * (1500.123456789 - 1341.5550433742055)));
     });
 
     test('on sea level without an elevation it stays relative and says so', () => {
@@ -361,7 +399,21 @@ describe('switchDatum', () => {
         for (const elevationAtWP of ['N/A', NaN, undefined, null, '']) {
             assert.deepEqual(switchDatum({ ...request, elevationAtWP }), { refusal: 'missionApplyNoElevation' }, String(elevationAtWP));
             assert.deepEqual(switchDatum({ ...request, p3: 0, currentP3: 1, toAbsolute: false, elevationAtWP }),
-                { refusal: 'missionApplyNoElevation' });
+                { refusal: 'missionApplyNoElevation' }, String(elevationAtWP));
+        }
+    });
+
+    test('the new altitude is whole centimetres over a ground that is not a multiple of 0.1 m', () => {
+        const ground = 1341.5550433742055;
+        assert.equal(switchDatum({ ...request, elevationAtWP: ground }).altCm, Math.round(4000 + ground * 100));
+        assert.equal(switchDatum({ ...request, p3: 0, currentP3: 1, toAbsolute: false, elevationAtWP: 1477, elevationAtHome: 1341.9,
+            clearanceCm: 5000 }).altCm, 18510);
+        for (const clearanceCm of [NaN, 4000, 2500.75, 100 * 12.345]) {
+            for (const toAbsolute of [true, false]) {
+                const moved = switchDatum({ ...request, p3: toAbsolute ? 1 : 0, currentP3: toAbsolute ? 0 : 1, toAbsolute,
+                    elevationAtWP: ground, elevationAtHome: 1300.2, clearanceCm });
+                assert.ok(Number.isInteger(moved.altCm), JSON.stringify({ clearanceCm, toAbsolute, moved }));
+            }
         }
     });
 });
@@ -521,6 +573,18 @@ describe('writing the mission defaults', () => {
         assert.deepEqual([relative.getAlt(), absolute.getAlt(), poi.getAlt()], [8000, 38000, 1]);
     });
 
+    test('grounds that are not multiples of 0.1 m still give whole centimetres', () => {
+        const ground = 1341.5550433742055;
+        const absolute = waypoint(WAYPOINT, { alt: 1, p3: 1 });
+        writeDefaults(absolute, 0, plan({ applyAlt: true, terrainCm: [ground * 100] }), defaults);
+        assert.equal(absolute.getAlt(), Math.round(ground * 100 + 8000));
+        const moved = waypoint(WAYPOINT, { alt: 5000 });
+        writeDefaults(moved, 0, plan({ switchMoved: true, toAbsolute: true, homeCm: 1341.9 * 100 }), defaults);
+        assert.equal(moved.getAlt(), 139190);
+        writeDefaults(moved, 0, plan({ switchMoved: true, toAbsolute: false, homeCm: ground * 100 }), defaults);
+        assert.ok(Number.isInteger(moved.getAlt()));
+    });
+
     test('endsBelowGround judges against the terrain, else home, else not at all', () => {
         const low = waypoint(WAYPOINT, { alt: 29000, p3: 1 });
         assert.equal(endsBelowGround(low, 0, plan({ terrainCm: [30000] })), true);
@@ -529,5 +593,101 @@ describe('writing the mission defaults', () => {
         assert.equal(endsBelowGround(waypoint(WAYPOINT, { alt: -1 }), 0, plan({ homeCm: 20000 })), true);
         assert.equal(endsBelowGround(waypoint(SET_POI, { alt: -1 }), 0, plan({ homeCm: 20000 })), false);
         assert.equal(writeDefaults(waypoint(WAYPOINT, { alt: -1 }), 0, plan({ homeCm: 0 }), defaults).belowGround, true);
+    });
+});
+
+describe('planning a Save of the mission defaults', () => {
+    const relative = () => waypoint(WAYPOINT, { alt: 5000 });
+    const seaLevel = () => waypoint(WAYPOINT, { alt: 150000, p3: 1 });
+    const land = () => waypoint(LAND, { alt: 5000 });
+
+    test('the plan writes altitude and speed every time; the switch moved when it differs from when it was opened', () => {
+        assert.deepEqual(defaultsPlan(false, false),
+            { toAbsolute: false, speedChanged: true, applyAlt: true, homeCm: null, terrainCm: null, switchMoved: false });
+        assert.deepEqual(defaultsPlan(true, true),
+            { toAbsolute: true, speedChanged: true, applyAlt: true, homeCm: null, terrainCm: null, switchMoved: false });
+        assert.equal(defaultsPlan(true, false).switchMoved, true);
+        assert.equal(defaultsPlan(false, true).switchMoved, true);
+    });
+
+    test('grounds wanted: home only when the switch moved, the terrain whenever altitudes move', () => {
+        assert.deepEqual(defaultsGroundsWanted(defaultsPlan(false, false)), { home: false, terrain: true });
+        assert.deepEqual(defaultsGroundsWanted(defaultsPlan(true, false)), { home: true, terrain: true });
+        assert.deepEqual(defaultsGroundsWanted({ ...defaultsPlan(false, false), applyAlt: false }), { home: false, terrain: false });
+        assert.deepEqual(defaultsGroundsWanted({ ...defaultsPlan(false, true), applyAlt: false }), { home: true, terrain: true });
+    });
+
+    test('the altitude needs the terrain: a switch moved to sea level, or a waypoint on sea level with the switch where it was', () => {
+        assert.equal(defaultsAltitudeNeedsTerrain([relative(), relative()], defaultsPlan(false, false)), false);
+        assert.equal(defaultsAltitudeNeedsTerrain([relative(), seaLevel()], defaultsPlan(false, false)), true);
+        assert.equal(defaultsAltitudeNeedsTerrain([seaLevel()], defaultsPlan(true, true)), true);
+        assert.equal(defaultsAltitudeNeedsTerrain([relative()], defaultsPlan(true, false)), true);
+        // moved off sea level: relative waypoints need no terrain, even ones on sea level now
+        assert.equal(defaultsAltitudeNeedsTerrain([seaLevel()], defaultsPlan(false, true)), false);
+        assert.equal(defaultsAltitudeNeedsTerrain([seaLevel()], { ...defaultsPlan(false, false), applyAlt: false }), false);
+    });
+
+    test('the terrain is every waypoint\'s ground, or none when any is missing', () => {
+        assert.deepEqual(defaultsTerrainM([300, 1341.5550433742055]), [300, 1341.5550433742055]);
+        assert.equal(defaultsTerrainM([300, null]), null);
+        assert.deepEqual(defaultsTerrainM([]), []);
+    });
+
+    test('the terrain taken into the plan in cm; without it a needed altitude is dropped and refused', () => {
+        const plan = defaultsPlan(false, false);
+        assert.deepEqual(takeDefaultsTerrain(plan, [300, 1341.5550433742055], true), { altitudeUnavailable: false });
+        assert.deepEqual(plan.terrainCm, [30000, 1341.5550433742055 * 100]);
+        assert.equal(plan.applyAlt, true);
+
+        const without = defaultsPlan(false, false);
+        assert.deepEqual(takeDefaultsTerrain(without, null, true), { altitudeUnavailable: true, refusal: 'missionApplyNoElevation' });
+        assert.equal(without.applyAlt, false);
+        assert.equal(without.terrainCm, null);
+
+        const notNeeded = defaultsPlan(false, false);
+        assert.deepEqual(takeDefaultsTerrain(notNeeded, null, false), { altitudeUnavailable: false });
+        assert.equal(notNeeded.applyAlt, true);
+        assert.equal(notNeeded.terrainCm, null);
+    });
+
+    test('the grounds are enough: always with the switch where it was; a moved switch needs home, and the terrain with a LAND', () => {
+        assert.equal(defaultsGotGrounds([relative()], defaultsPlan(false, false)), true);
+        const moved = defaultsPlan(true, false);
+        assert.equal(defaultsGotGrounds([relative()], moved), false);
+        moved.homeCm = 0;
+        assert.equal(defaultsGotGrounds([relative()], moved), true);
+        assert.equal(defaultsGotGrounds([relative(), land()], moved), false);
+        moved.terrainCm = [30000, 30000];
+        assert.equal(defaultsGotGrounds([relative(), land()], moved), true);
+    });
+
+    test('without enough grounds: the speed only, the altitude and the switch put back, missionApplyNoElevation', () => {
+        assert.deepEqual(defaultsWithoutGrounds(defaultsPlan(true, false)),
+            { speed: true, revertAltitude: true, revertSwitch: true, refusal: 'missionApplyNoElevation' });
+        assert.deepEqual(defaultsWithoutGrounds({ ...defaultsPlan(true, false), applyAlt: false }),
+            { speed: true, revertAltitude: false, revertSwitch: true, refusal: 'missionApplyNoElevation' });
+    });
+
+    test('a whole Save with the switch where it was on a sea-level mission: the default over each waypoint\'s own ground, whole cm', () => {
+        const wps = [seaLevel(), relative(), waypoint(SET_POI, { alt: 1, p3: 1 })];
+        const plan = defaultsPlan(true, true);
+        assert.deepEqual(defaultsGroundsWanted(plan), { home: false, terrain: true });
+        const needs = defaultsAltitudeNeedsTerrain(wps, plan);
+        assert.deepEqual(takeDefaultsTerrain(plan, defaultsTerrainM([1341.5550433742055, 1477, 1602.4]), needs), { altitudeUnavailable: false });
+        assert.equal(defaultsGotGrounds(wps, plan), true);
+        const written = wps.map((wp, i) => writeDefaults(wp, i, plan, { alt: 8000, speed: 300 }));
+        assert.deepEqual(wps.map(wp => wp.getAlt()), [Math.round(134155.50433742055 + 8000), 8000, 1]);
+        assert.deepEqual(written.map(w => w.belowGround), [false, false, false]);
+        assert.deepEqual(wps.map(wp => wp.getP1()), [300, 300, 0]);
+    });
+
+    test('the same Save with one waypoint\'s ground missing: the speed only, every altitude kept', () => {
+        const wps = [seaLevel(), relative()];
+        const plan = defaultsPlan(true, true);
+        const needs = defaultsAltitudeNeedsTerrain(wps, plan);
+        assert.equal(takeDefaultsTerrain(plan, defaultsTerrainM([1341.5, null]), needs).refusal, 'missionApplyNoElevation');
+        assert.equal(defaultsGotGrounds(wps, plan), true);
+        wps.forEach((wp, i) => writeDefaults(wp, i, plan, { alt: 8000, speed: 300 }));
+        assert.deepEqual(wps.map(wp => [wp.getAlt(), wp.getP1()]), [[150000, 300], [5000, 300]]);
     });
 });
