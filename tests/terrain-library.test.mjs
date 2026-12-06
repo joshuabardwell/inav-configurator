@@ -15,7 +15,7 @@ const DOCS = 'C:/Users/pilot/Documents';
 const DEFAULT_DIR = DOCS + '/INAV Terrain/Default';
 
 // A fake disk (path -> string | Uint8Array) and settings store behind the library's io.
-function fakeHost({ settings = {}, files = {}, free = 500e9, buildCell = null } = {}) {
+function fakeHost({ settings = {}, files = {}, free = 500e9, buildCell = null, keep = {} } = {}) {
     const disk = new Map(Object.entries(files));
     const store = { ...settings };
     const builds = [];
@@ -47,7 +47,8 @@ function fakeHost({ settings = {}, files = {}, free = 500e9, buildCell = null } 
             if (options.onStage) options.onStage('downloading');
             return { name: 'x', bytes: new Uint8Array([1, 2, 3, 4]), source: 'copernicus' };
         }),
-        today: () => '2026-11-20'
+        today: () => '2026-11-20',
+        ...keep
     };
     configureTerrainLibrary(io);
     return { disk, store, builds };
@@ -294,6 +295,56 @@ test('two requests for the same cell share one build, and builds run one at a ti
     assert.deepEqual(a.built.map(x => x.name), ['N47E008.TER', 'N47E009.TER']);
     assert.deepEqual(b.built.map(x => x.name), ['N47E008.TER', 'N46E008.TER']);
     assert.ok(!terrainBuildPending(47, 8));
+});
+
+// A builder that leaves 4 whole tiles, 7 open ones and one "no such tile" in the
+// shared image cache per cell, and records what the cache held when each cell began.
+function tileCachingBuilder() {
+    const seen = [];
+    let serial = 0;
+    const buildCell = async (lat, lon, { imgCache }) => {
+        const entries = Object.values(imgCache);
+        seen.push({
+            whole: entries.filter(entry => entry && entry.full).length,
+            open: entries.filter(entry => entry && !entry.full).length,
+            keys: Object.keys(imgCache)
+        });
+        for (let i = 0; i < 4; i++) imgCache['whole' + serial++] = { full: true };
+        for (let i = 0; i < 7; i++) imgCache['open' + serial++] = { full: false };
+        imgCache['none' + serial++] = null;
+        return { name: 'x', bytes: new Uint8Array([9]), source: 'copernicus' };
+    };
+    return { seen, buildCell };
+}
+
+test('keepWholeTiles 0 and keepOpenTiles 0 keep no tile in memory between cells', async () => {
+    const { seen, buildCell } = tileCachingBuilder();
+    fakeHost({ buildCell, keep: { keepWholeTiles: 0, keepOpenTiles: 0 } });
+    const result = await buildTerrain([{ lat: 47, lon: 8 }, { lat: 47, lon: 9 }, { lat: 47, lon: 10 }]);
+    assert.equal(result.built.length, 3);
+    assert.deepEqual(seen.map(s => [s.whole, s.open]), [[0, 0], [0, 0], [0, 0]]);
+});
+
+test('without keepWholeTiles and keepOpenTiles the builder\'s defaults apply', async () => {
+    const { seen, buildCell } = tileCachingBuilder();
+    fakeHost({ buildCell });
+    await buildTerrain([{ lat: 47, lon: 8 }, { lat: 47, lon: 9 }]);
+    assert.deepEqual(seen.map(s => [s.whole, s.open]), [[0, 0], [3, 6]]);
+    // the oldest go first
+    assert.ok(!seen[1].keys.includes('whole0') && seen[1].keys.includes('whole3'));
+    assert.ok(!seen[1].keys.includes('open4') && seen[1].keys.includes('open10'));
+});
+
+test('keepWholeTiles or keepOpenTiles alone leaves the other at its default', async () => {
+    const wholeOnly = tileCachingBuilder();
+    fakeHost({ buildCell: wholeOnly.buildCell, keep: { keepWholeTiles: 1 } });
+    await buildTerrain([{ lat: 47, lon: 8 }, { lat: 47, lon: 9 }]);
+    assert.deepEqual(wholeOnly.seen.map(s => [s.whole, s.open]), [[0, 0], [1, 6]]);
+
+    const openOnly = tileCachingBuilder();
+    fakeHost({ buildCell: openOnly.buildCell, keep: { keepOpenTiles: 0 } });
+    await buildTerrain([{ lat: 47, lon: 8 }, { lat: 47, lon: 9 }]);
+    assert.deepEqual(openOnly.seen.map(s => [s.whole, s.open]), [[0, 0], [3, 0]]);
 });
 
 test('a file asked for in one folder lands there after the folder is changed', async () => {

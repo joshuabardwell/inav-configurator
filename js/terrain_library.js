@@ -16,6 +16,9 @@
 //
 // No DOM. Settings, file access and the builder are injected (defaultIo() uses
 // the Electron bridge); tests/terrain-library.test.mjs runs it on a fake folder.
+// A host may also inject keepWholeTiles and keepOpenTiles: how many downloaded
+// tiles stay in memory between the cells of a run (pruneImageCache's defaults
+// when omitted; 0 and 0 for a host that caches tiles on disk itself).
 
 import { buildCellTer, pruneImageCache, TER_GENERATOR_VERSION } from './terrain_build.js';
 import { copernicusNoticeText } from './terrain_elevation.js';
@@ -64,7 +67,13 @@ let imgCache = {};
 let folderMemo = null;              // the active folder, once read from the settings
 let knownIndex = { dir: null, files: {} };  // the index as last read, for terrainFileInfo()
 
-/* Replace settings, file access or the builder (tests, other hosts). Omitted members keep their default. */
+/*
+ * Replace settings, file access or the builder (tests, other hosts). Omitted members keep their default.
+ * Two optional members are not functions:
+ *   keepWholeTiles   whole downloaded tiles kept between cells (non-negative integer)
+ *   keepOpenTiles    tiles opened for range reads kept between cells (non-negative integer)
+ * Either one omitted keeps pruneImageCache's default (js/terrain_build.js).
+ */
 export function configureTerrainLibrary(overrides = {}) {
     io = { ...defaultIo(), ...overrides };
     listeners.clear();
@@ -339,7 +348,7 @@ async function buildOne(dir, cell, name, { force, signal, onStage }) {
     }
 
     const built = await io.buildCell(cell.lat, cell.lon, { imgCache, signal, onStage });
-    pruneImageCache(imgCache);
+    pruneImageCache(imgCache, io.keepWholeTiles, io.keepOpenTiles);   // undefined: its defaults
     if (signal) signal.throwIfAborted();
 
     // The file goes into the folder that was active when it was asked for, even
