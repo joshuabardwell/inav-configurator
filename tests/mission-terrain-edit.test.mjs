@@ -2,8 +2,12 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
 import MWNP from '../js/mwnp.js';
-import { MIN_AGL_HIGHEST_M, MIN_AGL_LOWEST_M, TerrainMode, withLegMin, withTerrainMode } from '../js/mission_terrain.js';
-import { minAglInRange, p3AfterTypeChange, terrainModeRefusal } from '../js/mission_terrain_edit.js';
+import {
+    MIN_AGL_HIGHEST_M, MIN_AGL_LOWEST_M, TerrainMode, legMinOverrideM, terrainModeOfP3, withLegMin, withTerrainMode
+} from '../js/mission_terrain.js';
+import {
+    insertedTerrainFields, minAglInRange, p3AfterTypeChange, terrainModeRefusal
+} from '../js/mission_terrain_edit.js';
 
 describe('p3AfterTypeChange', () => {
     // Sea level (bit 0), a user action bit (bit 2), terrain Follow and an 80 m minimum.
@@ -58,5 +62,129 @@ describe('terrainModeRefusal', () => {
         assert.equal(terrainModeRefusal(TerrainMode.FOLLOW, true, false, 0), 'missionTerrainFollowNeedsHome');
         assert.equal(terrainModeRefusal(TerrainMode.FOLLOW, true, false, true), null);
         assert.equal(terrainModeRefusal(TerrainMode.FOLLOW, true, true, false), null);
+    });
+});
+
+describe('insertedTerrainFields', () => {
+    const W = MWNP.WPTYPE.WAYPOINT;
+    const SEA = 1;                      // p3 bit 0: altitude above sea level
+    const floor120 = (datum) => withLegMin(withTerrainMode(datum, TerrainMode.FLOOR), 120);
+    const follow100 = (datum) => withLegMin(withTerrainMode(datum, TerrainMode.FOLLOW), 100);
+    // A leg due north, the new point half way along it (1e-7 degrees).
+    const A = { lat: 340000000, lon: -1117900000 };
+    const B = { lat: 340100000, lon: -1117900000 };
+    const N = { lat: 340050000, lon: -1117900000 };
+    // altitudeAlongLeg ramps over the first 90 % of the leg: half way is 0.5 / 0.9 of the climb.
+    const halfWay = (fromCm, toCm) => Math.round(fromCm + (toCm - fromCm) * 0.5 / 0.9);
+
+    test('a Floor leg: the point takes its mode and minimum and sits on the leg\'s stock line', () => {
+        const r = insertedTerrainFields({
+            point: { ...N, p3: SEA, altCm: 145000, groundCm: 140000 },
+            to: { ...B, action: W, p3: floor120(SEA), altCm: 200000, groundCm: 160000 },
+            from: { ...A, p3: SEA, altCm: 100000 },
+        });
+        assert.equal(r.mode, TerrainMode.FLOOR);
+        assert.equal(terrainModeOfP3(W, r.p3), TerrainMode.FLOOR);
+        assert.equal(legMinOverrideM(W, r.p3), 120);
+        assert.equal(r.p3 & 1, SEA);
+        assert.equal(r.altCm, halfWay(100000, 200000));
+        assert.equal(r.followAsFloor, false);
+    });
+
+    test('the point keeps its own datum and user action bits', () => {
+        const ownP3 = 0b100;            // relative, user action 1
+        const r = insertedTerrainFields({
+            point: { ...N, p3: ownP3, altCm: 5000, groundCm: 140000 },
+            to: { ...B, action: W, p3: floor120(SEA), altCm: 200000, groundCm: 160000 },
+            from: { ...A, p3: 0, altCm: 50000 },     // relative: 100000 above sea level
+            homeCm: 50000,
+        });
+        assert.equal(r.p3 & 0b111, ownP3);
+        assert.equal(legMinOverrideM(W, r.p3), 120);
+        assert.equal(r.altCm, halfWay(100000, 200000) - 50000, 'the line, back on the relative datum');
+    });
+
+    test('on one relative datum the line needs no home', () => {
+        const r = insertedTerrainFields({
+            point: { ...N, p3: 0, altCm: 5000, groundCm: null },
+            to: { ...B, action: W, p3: floor120(0), altCm: 20000, groundCm: null },
+            from: { ...A, p3: 0, altCm: 10000 },
+        });
+        assert.equal(r.altCm, halfWay(10000, 20000));
+    });
+
+    test('mixed datums without home, or a leg with no start, keep the altitude given', () => {
+        const to = { ...B, action: W, p3: floor120(SEA), altCm: 200000, groundCm: 160000 };
+        const mixed = insertedTerrainFields({
+            point: { ...N, p3: 0, altCm: 5000, groundCm: 140000 }, to, from: { ...A, p3: SEA, altCm: 100000 },
+        });
+        assert.equal(mixed.altCm, 5000);
+        assert.equal(mixed.mode, TerrainMode.FLOOR, 'the mode and minimum are still copied');
+        const noStart = insertedTerrainFields({ point: { ...N, p3: SEA, altCm: 145000, groundCm: 140000 }, to });
+        assert.equal(noStart.altCm, 145000);
+        assert.equal(legMinOverrideM(W, noStart.p3), 120);
+    });
+
+    test('a Follow leg: the far end\'s held height over the point\'s own ground', () => {
+        const r = insertedTerrainFields({
+            point: { ...N, p3: SEA, altCm: 135000, groundCm: 130000 },
+            to: { ...B, action: W, p3: follow100(SEA), altCm: 160000, groundCm: 140000 },   // holds 200 m
+            from: { ...A, p3: SEA, altCm: 100000 },
+        });
+        assert.equal(r.mode, TerrainMode.FOLLOW);
+        assert.equal(legMinOverrideM(W, r.p3), 100);
+        assert.equal(r.altCm, 150000);
+    });
+
+    test('a Follow height on a relative point uses home', () => {
+        const r = insertedTerrainFields({
+            point: { ...N, p3: 0, altCm: 5000, groundCm: 130000 },
+            to: { ...B, action: W, p3: follow100(0), altCm: 30000, groundCm: 140000 },   // 150000 ASL: holds 100 m
+            homeCm: 120000,
+        });
+        assert.equal(r.altCm, 130000 + 10000 - 120000);
+    });
+
+    test('Follow the point may not have becomes Floor with the same minimum', () => {
+        const r = insertedTerrainFields({
+            point: { ...N, p3: SEA, altCm: 135000, groundCm: 130000 },
+            to: { ...B, action: W, p3: follow100(SEA), altCm: 160000, groundCm: 140000 },
+            from: { ...A, p3: SEA, altCm: 100000 },
+            followAllowed: false,
+        });
+        assert.equal(r.mode, TerrainMode.FLOOR);
+        assert.equal(terrainModeOfP3(W, r.p3), TerrainMode.FLOOR);
+        assert.equal(legMinOverrideM(W, r.p3), 100);
+        assert.equal(r.followAsFloor, true);
+        assert.equal(r.altCm, halfWay(100000, 160000), 'and the Floor altitude, the stock line');
+    });
+
+    test('Follow with a ground unknown keeps the altitude given', () => {
+        const r = insertedTerrainFields({
+            point: { ...N, p3: SEA, altCm: 135000, groundCm: null },
+            to: { ...B, action: W, p3: follow100(SEA), altCm: 160000, groundCm: 140000 },
+        });
+        assert.equal(r.altCm, 135000);
+        assert.equal(r.mode, TerrainMode.FOLLOW);
+    });
+
+    test('a leg minimum left on the global setting is copied as such', () => {
+        const r = insertedTerrainFields({
+            point: { ...N, p3: SEA, altCm: 145000, groundCm: 140000 },
+            to: { ...B, action: W, p3: withTerrainMode(SEA, TerrainMode.FLOOR), altCm: 200000, groundCm: 160000 },
+        });
+        assert.equal(r.mode, TerrainMode.FLOOR);
+        assert.equal(legMinOverrideM(W, r.p3), null);
+    });
+
+    test('a stock leg, a far end without terrain options or no far end leave the point as it came', () => {
+        const point = { ...N, p3: SEA, altCm: 145000, groundCm: 140000 };
+        const from = { ...A, p3: SEA, altCm: 100000 };
+        const expected = { p3: SEA, altCm: 145000, mode: TerrainMode.OFF, followAsFloor: false };
+        assert.deepEqual(insertedTerrainFields({ point, from,
+            to: { ...B, action: W, p3: SEA, altCm: 200000, groundCm: 160000 } }), expected);
+        assert.deepEqual(insertedTerrainFields({ point, from,
+            to: { ...B, action: MWNP.WPTYPE.LAND, p3: floor120(SEA), altCm: 200000, groundCm: 160000 } }), expected);
+        assert.deepEqual(insertedTerrainFields({ point, from, to: null }), expected);
     });
 });
