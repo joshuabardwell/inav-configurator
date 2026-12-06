@@ -5694,6 +5694,9 @@
     "missionTerrainFollowNeedsHome": {
         "message": "Follow needs a home position for a waypoint whose altitude is relative to home, or switch the waypoint to Sea level Ref."
     },
+    "missionInsertFollowAsFloor": {
+        "message": "The inserted waypoint flies its leg as Floor with the leg's minimum: Follow needs the ground at the waypoint from a terrain file, and a home position when its altitude is relative to home."
+    },
     "missionTerrainHintFollow": {
         "message": "Type the height to hold in Grd Dist. The altitude is worked out from the terrain file."
     },

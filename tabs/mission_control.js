@@ -110,7 +110,9 @@ import { MapItemKind, missionMapItems } from './../js/mission_lines.js';
 import {
     analyseTerrainRoute, sortTerrainCheck, terrainCheckPoints, terrainLegsOf, terrainRoute
 } from './../js/mission_terrain_route.js';
-import { minAglInRange, p3AfterTypeChange, terrainModeRefusal } from './../js/mission_terrain_edit.js';
+import {
+    insertedTerrainFields, minAglInRange, p3AfterTypeChange, terrainModeRefusal
+} from './../js/mission_terrain_edit.js';
 import { queryTerrainHeights, queryTerrainStatus } from './../js/terrainMsp';
 import { fromDisplayUnits, getUnitDisplayName, getUnitMultiplier, toDisplayUnits, toFieldText } from './../js/unitConversion';
 import {
@@ -5114,6 +5116,50 @@ function iconKey(filename) {
         });
     }
 
+    /* A point inserted on a terrain leg takes the leg's terrain mode and minimum, and an
+       altitude that keeps the leg as it was (insertedTerrainFields). The leg is the map
+       line the click landed on: its far end is the waypoint at insertAt, its start the
+       point the line comes from. Ground lookups that fail leave the altitude the add rules
+       gave the point. */
+    async function adoptLegTerrain(waypoint, insertAt, knownElevation) {
+        const to = mission.getWaypoint(insertAt);
+        if (!to || terrainModeOfP3(to.getAction(), to.getP3()) === TerrainMode.OFF) return;
+        const leg = missionMapItems(mission.get()).find(item => item.pos2ID == insertAt &&
+            item.kind !== MapItemKind.JUMP && item.to && item.to.number == insertAt);
+        const from = leg && leg.from ? mission.getWaypoint(leg.from.number) : null;
+
+        const groundCm = async (wp, known) => {
+            let metres = known === undefined ? Number.NaN : Number(known);
+            if (Number.isNaN(metres)) {
+                try {
+                    metres = Number(await wp.getElevation(globalSettings));
+                } catch (error) {
+                    console.warn('elevation lookup failed:', error.message);
+                }
+            }
+            return Number.isFinite(metres) ? metres * 100 : null;
+        };
+        const pointGroundCm = await groundCm(waypoint, knownElevation);
+        const toGroundCm = await groundCm(to);
+        const home = knownHomeElevation();
+        const homeCm = home === null ? null : Number(home) * 100;
+        const followAllowed = terrainModeRefusal(TerrainMode.FOLLOW,
+            pointGroundCm !== null && waypoint.getElevationSource() === ElevationSource.TER,
+            missionControlTab.isBitSet(waypoint.getP3(), MWNP.P3.ALT_TYPE), homeCm !== null) === null;
+
+        const fields = insertedTerrainFields({
+            point: { lat: waypoint.getLat(), lon: waypoint.getLon(), p3: waypoint.getP3(), altCm: waypoint.getAlt(), groundCm: pointGroundCm },
+            to: { lat: to.getLat(), lon: to.getLon(), action: to.getAction(), p3: to.getP3(), altCm: to.getAlt(), groundCm: toGroundCm },
+            from: from ? { lat: from.getLat(), lon: from.getLon(), p3: from.getP3(), altCm: from.getAlt() } : null,
+            homeCm,
+            followAllowed
+        });
+        waypoint.setP3(fields.p3);
+        waypoint.setAlt(fields.altCm);
+        if (pointGroundCm !== null) rememberTerrain(waypoint, pointGroundCm / 100);
+        if (fields.followAsFloor) GUI.log(i18n.getMessage('missionInsertFollowAsFloor'));
+    }
+
     /* A file load or a switch of multi mission replaces the whole waypoint collection.
        An addition that started before that belongs to a mission which is gone, and
        putting it in would graft it onto the new one. */
@@ -6164,6 +6210,7 @@ function iconKey(filename) {
                         }
                     }
                     await adoptMissionAltitudeReference(tempWp, elevationAtWP, elevationAtHome);
+                    await adoptLegTerrain(tempWp, insertAt, elevationAtWP);
                     if (collectionChangedSince(snapshot)) {
                         GUI.log(i18n.getMessage('missionApplyMissionChanged'));
                         return;
