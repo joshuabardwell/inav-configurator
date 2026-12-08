@@ -130,3 +130,38 @@ export function sortTerrainCheck(wanted, result) {
     });
     return { missing, differing, checked };
 }
+
+/* What stops the check before any height is asked, from the flight controller's terrain
+   status (js/terrainMsp.js queryTerrainStatus: null for a firmware without the command):
+   'STOCK', 'DISABLED' (terrain_enabled is OFF), 'CARD_FAILURE', 'ARMED', or null when the
+   heights may be asked. Tested in this order. */
+export function terrainCheckStop(status) {
+    if (!status) return 'STOCK';
+    if (!status.enabled) return 'DISABLED';
+    if (status.ioFailure) return 'CARD_FAILURE';
+    if (status.armed) return 'ARMED';
+    return null;
+}
+
+/* The message key (locale/en/messages.json) for each outcome of the check. MISSING and
+   DIFFERING take the labels joined with ', '; OK takes the number of points checked. */
+export const TerrainCheckMessage = Object.freeze({
+    STOCK: 'missionTerrainFcStock',
+    DISABLED: 'missionTerrainFcDisabled',
+    CARD_FAILURE: 'missionTerrainFcCardFailure',
+    ARMED: 'missionTerrainFcArmed',
+    MISSING: 'missionTerrainFcMissing',
+    DIFFERING: 'missionTerrainFcDiffers',
+    OK: 'missionTerrainFcOk'
+});
+
+/* The problems the check reports, in the order they are shown: the stop, when there is one
+   (stop: terrainCheckStop()'s answer), else MISSING then DIFFERING from sortTerrainCheck()'s
+   result. Each is { code, labels? }; an empty list means the check passed. */
+export function terrainCheckProblems(stop, sorted = null) {
+    if (stop) return [{ code: stop }];
+    const problems = [];
+    if (sorted && sorted.missing.length) problems.push({ code: 'MISSING', labels: sorted.missing });
+    if (sorted && sorted.differing.length) problems.push({ code: 'DIFFERING', labels: sorted.differing });
+    return problems;
+}

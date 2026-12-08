@@ -7,8 +7,11 @@ import {
     TERRAIN_CHECK_TOLERANCE_M,
     altitudeIsSeaLevel,
     analyseTerrainRoute,
+    TerrainCheckMessage,
     sortTerrainCheck,
     terrainCheckPoints,
+    terrainCheckProblems,
+    terrainCheckStop,
     terrainLegsOf,
     terrainRoute,
     turnGroundOfRoute
@@ -171,5 +174,29 @@ describe('the terrain check after a send', () => {
     test('no answer from the flight controller: every point is missing', () => {
         assert.deepEqual(sortTerrainCheck([{ label: 1, plannerM: 3 }, { label: 2, plannerM: null }], null),
             { missing: [1, 2], differing: [], checked: 0 });
+    });
+});
+
+describe('terrainCheckStop and terrainCheckProblems', () => {
+    const ok = { enabled: true, ioFailure: false, armed: false };
+    test('the status is tested in the order the planner tests it', () => {
+        assert.equal(terrainCheckStop(null), 'STOCK');
+        assert.equal(terrainCheckStop({ enabled: false, ioFailure: true, armed: true }), 'DISABLED');
+        assert.equal(terrainCheckStop({ enabled: true, ioFailure: true, armed: true }), 'CARD_FAILURE');
+        assert.equal(terrainCheckStop({ ...ok, armed: true }), 'ARMED');
+        assert.equal(terrainCheckStop(ok), null);
+    });
+    test('a stop is the only problem', () => {
+        assert.deepEqual(terrainCheckProblems('ARMED', { missing: ['2'], differing: [], checked: 0 }), [{ code: 'ARMED' }]);
+    });
+    test('missing before differing; none when all agree', () => {
+        assert.deepEqual(terrainCheckProblems(null, { missing: [2], differing: [3, 4], checked: 1 }),
+            [{ code: 'MISSING', labels: [2] }, { code: 'DIFFERING', labels: [3, 4] }]);
+        assert.deepEqual(terrainCheckProblems(null, { missing: [], differing: [], checked: 3 }), []);
+    });
+    test('every code has a message key in the locale', async () => {
+        const fs = await import('node:fs');
+        const messages = JSON.parse(fs.readFileSync(new URL('../locale/en/messages.json', import.meta.url), 'utf8'));
+        for (const key of Object.values(TerrainCheckMessage)) assert.ok(messages[key], key);
     });
 });
