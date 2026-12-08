@@ -108,8 +108,12 @@ import {
 } from './../js/mission_edit.js';
 import { MapItemKind, missionMapItems } from './../js/mission_lines.js';
 import {
-    analyseTerrainRoute, sortTerrainCheck, terrainCheckPoints, terrainLegsOf, terrainRoute
+    TerrainCheckMessage, analyseTerrainRoute, sortTerrainCheck, terrainCheckPoints, terrainCheckProblems,
+    terrainCheckStop, terrainLegsOf, terrainRoute
 } from './../js/mission_terrain_route.js';
+import {
+    TERRAIN_ANALYSIS_SETTINGS, analysisSettings, defaultMinAgl, defaultMinAglChange, terrainSettingsFromFc
+} from './../js/mission_terrain_settings.js';
 import {
     insertedTerrainFields, minAglInRange, p3AfterTypeChange, terrainModeRefusal
 } from './../js/mission_terrain_edit.js';
@@ -1392,12 +1396,12 @@ missionControlTab.initialize = function (callback) {
                     settings.fwLoiterRadius = parseInt(data.value);
                 }).then(callback);
             },
-            // The simulation keeps its own defaults, so a firmware that does not
-            // carry one of these settings leaves the tab working.
+            // The settings behind the simulation's turns and the terrain analysis
+            // (js/mission_terrain_settings.js). The simulation keeps its own defaults,
+            // so a firmware that does not carry one of these settings leaves the tab
+            // working.
             function (callback) {
-                mspHelper.getSetting("nav_fw_bank_angle").then((data) => {
-                    if (data) simulation.bankAngleDeg = readNumericSetting(data, simulation.bankAngleDeg);
-                }).catch(() => {}).then(() => callback());
+                readTerrainAnalysisSettings().catch(() => {}).then(() => callback());
             },
             function (callback) {
                 mspHelper.getSetting("nav_fw_loiter_radius").then((data) => {
@@ -1409,96 +1413,9 @@ missionControlTab.initialize = function (callback) {
                     if (data) simulation.approachLengthCm = readNumericSetting(data, null);
                 }).catch(() => {}).then(() => callback());
             },
-            // The absolute ceiling on roll. nav_fw_bank_angle is what navigation asks
-            // for, but it can never be delivered beyond this, so the flown radius is
-            // set by whichever is the tighter of the two.
-            function (callback) {
-                mspHelper.getSetting("max_angle_inclination_rll").then((data) => {
-                    const deciDegrees = data ? readNumericSetting(data, 0) : 0;
-                    if (deciDegrees > 0) simulation.bankCeilingDeg = deciDegrees / 10;
-                }).catch(() => {}).then(() => callback());
-            },
-            function (callback) {
-                mspHelper.getSetting("nav_wp_radius").then((data) => {
-                    if (data) simulation.wpRadiusCm = readNumericSetting(data, simulation.wpRadiusCm);
-                }).catch(() => {}).then(() => callback());
-            },
             function (callback) {
                 mspHelper.getSetting("nav_fw_wp_turn_smoothing").then((data) => {
                     if (data) simulation.turnSmoothing = readTurnSmoothing(data);
-                }).catch(() => {}).then(() => callback());
-            },
-            // The speed the firmware itself plans coordinated turns with when there
-            // is no airspeed sensor. Far better than asking the pilot to guess, and
-            // it is the same number the turn radius is derived from on the aircraft.
-            function (callback) {
-                mspHelper.getSetting("fw_reference_airspeed").then((data) => {
-                    if (!data) return;
-                    const centimetresPerSecond = readNumericSetting(data, 0);
-                    if (centimetresPerSecond > 0) {
-                        simulation.speedMs = Math.round(centimetresPerSecond / 100);
-                        simulation.speedFromFc = true;
-                    }
-                }).catch(() => {}).then(() => callback());
-            },
-            // Terrain settings. A firmware without the terrain feature answers none of
-            // these, and the planner keeps its stored minimum and the firmware defaults.
-            function (callback) {
-                mspHelper.getSetting("terrain_nav_min_agl").then((data) => {
-                    const centimetres = data ? readNumericSetting(data, 0) : 0;
-                    if (centimetres > 0) {
-                        terrain.globalMinM = centimetres / 100;
-                        terrain.minFromFc = true;
-                    }
-                }).catch(() => {}).then(() => callback());
-            },
-            function (callback) {
-                mspHelper.getSetting("terrain_nav_lookahead").then((data) => {
-                    if (data) terrain.params.lookaheadM = readNumericSetting(data, TerrainDefaults.lookaheadM);
-                }).catch(() => {}).then(() => callback());
-            },
-            function (callback) {
-                mspHelper.getSetting("nav_fw_auto_climb_rate").then((data) => {
-                    const centimetresPerSecond = data ? readNumericSetting(data, 0) : 0;
-                    if (centimetresPerSecond > 0) terrain.params.climbRateMs = centimetresPerSecond / 100;
-                }).catch(() => {}).then(() => callback());
-            },
-            function (callback) {
-                mspHelper.getSetting("nav_fw_alt_control_response").then((data) => {
-                    const response = data ? readNumericSetting(data, 0) : 0;
-                    if (response > 0) terrain.params.altResponse = response / 100;
-                }).catch(() => {}).then(() => callback());
-            },
-            // How the aircraft turns at a waypoint: the planner looks at the ground each
-            // turn sweeps. A firmware without one of these keeps the firmware default.
-            function (callback) {
-                mspHelper.getSetting("nav_fw_wp_turn_mode").then((data) => {
-                    const name = data ? String(data.setting?.table?.values?.[data.value] ?? '').toUpperCase() : '';
-                    if (name in TurnMode) terrain.turn.turnMode = TurnMode[name];
-                }).catch(() => {}).then(() => callback());
-            },
-            function (callback) {
-                mspHelper.getSetting("nav_fw_wp_tracking_accuracy").then((data) => {
-                    if (data) terrain.turn.tracking = readNumericSetting(data, 0) > 0;
-                }).catch(() => {}).then(() => callback());
-            },
-            function (callback) {
-                mspHelper.getSetting("nav_fw_wp_tracking_max_angle").then((data) => {
-                    const degrees = data ? readNumericSetting(data, 0) : 0;
-                    if (degrees > 0) terrain.turn.trackMaxAngleDeg = degrees;
-                }).catch(() => {}).then(() => callback());
-            },
-            function (callback) {
-                mspHelper.getSetting("nav_fw_wp_turn_max_lead_time").then((data) => {
-                    const milliseconds = data ? readNumericSetting(data, 0) : 0;
-                    if (milliseconds > 0) terrain.turn.maxLeadMs = milliseconds;
-                }).catch(() => {}).then(() => callback());
-            },
-            // How many terrain blocks the board caches limits how far its look-ahead
-            // reaches. Only this fork's firmware answers; stock keeps the default.
-            function (callback) {
-                queryTerrainStatus().then((status) => {
-                    if (status && status.cacheBlocks > 0) terrain.params.cacheBlocks = status.cacheBlocks;
                 }).catch(() => {}).then(() => callback());
             }
         ]);
@@ -2700,29 +2617,77 @@ function iconKey(filename) {
         return legMinM(wp.getAction(), wp.getP3(), terrain.globalMinM);
     }
 
-    function terrainParams() {
-        return {...terrain.params, speedMs: simulation.speedMs};
+    /* The analysis settings (js/mission_terrain_settings.js analysisSettings): the
+       simulation's speed, bank and waypoint radius (the tighter of nav_fw_bank_angle and
+       max_angle_inclination_rll), the terrain and turn settings the flight controller gave,
+       and the default minimum. */
+    function terrainSettings() {
+        return analysisSettings({
+            bankAngleDeg: simulation.bankAngleDeg,
+            bankCeilingDeg: simulation.bankCeilingDeg,
+            wpRadiusCm: simulation.wpRadiusCm,
+            speedMs: simulation.speedMs,
+            params: terrain.params,
+            turn: terrain.turn
+        }, terrain.globalMinM);
     }
 
-    /* How the flight controller turns at a waypoint, for the sweep of each turn: its own
-       settings where it gave them, with the bank and the waypoint radius the simulation
-       already reads (the tighter of nav_fw_bank_angle and max_angle_inclination_rll). */
+    function terrainParams() {
+        return terrainSettings().params;
+    }
+
+    /* How the flight controller turns at a waypoint, for the sweep of each turn. */
     function turnSettings() {
-        const ceilingBinds = simulation.bankCeilingDeg > 0 && simulation.bankCeilingDeg < simulation.bankAngleDeg;
-        return {
-            ...terrain.turn,
-            bankDeg: ceilingBinds ? simulation.bankCeilingDeg : simulation.bankAngleDeg,
-            wpRadiusM: simulation.wpRadiusCm / 100
-        };
+        return terrainSettings().turnSettings;
+    }
+
+    /* Reads the settings behind the analysis and the simulation's turns, and the fork's
+       terrain cache size, and keeps what the flight controller gave
+       (js/mission_terrain_settings.js terrainSettingsFromFc). A setting it does not have
+       keeps the default. */
+    async function readTerrainAnalysisSettings() {
+        const values = {};
+        for (const name of TERRAIN_ANALYSIS_SETTINGS) {
+            try {
+                const data = await mspHelper.getSetting(name);
+                if (data) {
+                    const table = data.setting?.table?.values;
+                    values[name] = table ? (table[data.value] ?? null) : data.value;
+                }
+            } catch (e) {
+                // not on this firmware
+            }
+        }
+        let cacheBlocks = null;
+        try {
+            const status = await queryTerrainStatus();
+            if (status) cacheBlocks = status.cacheBlocks;
+        } catch (e) {
+            // stock firmware
+        }
+        const fc = terrainSettingsFromFc(values, cacheBlocks);
+        if ('bankAngleDeg' in fc) simulation.bankAngleDeg = fc.bankAngleDeg;
+        if ('bankCeilingDeg' in fc) simulation.bankCeilingDeg = fc.bankCeilingDeg;
+        if ('wpRadiusCm' in fc) simulation.wpRadiusCm = fc.wpRadiusCm;
+        if ('speedMs' in fc) {
+            simulation.speedMs = fc.speedMs;
+            simulation.speedFromFc = true;
+        }
+        if ('minAglM' in fc) {
+            terrain.globalMinM = fc.minAglM;
+            terrain.minFromFc = true;
+        }
+        Object.assign(terrain.params, fc.params);
+        Object.assign(terrain.turn, fc.turn);
     }
 
     /* The offline copy of the default minimum lives with the planner settings. A
        connected flight controller that has terrain_nav_min_agl overrides it. */
     function loadDefaultMinAgl() {
-        if (!terrain.minFromFc) {
-            const stored = Number(settings.minClearanceCm) / 100;
-            terrain.globalMinM = minAglInRange(stored) ? stored : MIN_AGL_DEFAULT_M;
-        }
+        terrain.globalMinM = defaultMinAgl({
+            fcMinM: terrain.minFromFc ? terrain.globalMinM : null,
+            storedM: Number(settings.minClearanceCm) / 100
+        }).globalMinM;
         $('#MPdefaultMinAgl').val(String(terrain.globalMinM));
         $('#MPdefaultMinAglSource').text(i18n.getMessage(terrain.minFromFc ? 'missionDefaultMinAglFromFc' : 'missionDefaultMinAglStored'));
     }
@@ -2731,19 +2696,24 @@ function iconKey(filename) {
        controller when it has the setting, and always kept with the planner settings. */
     function saveDefaultMinAgl() {
         const typed = Number(String($('#MPdefaultMinAgl').val()).trim());
-        if (!minAglInRange(typed)) {
+        const change = defaultMinAglChange({
+            typed,
+            currentM: terrain.globalMinM,
+            minFromFc: terrain.minFromFc,
+            connected: CONFIGURATOR.connectionValid
+        });
+        if (change.refused) {
             GUI.log(i18n.getMessage('missionDefaultMinAglRange', [String(MIN_AGL_LOWEST_M), String(MIN_AGL_HIGHEST_M)]));
             $('#MPdefaultMinAgl').val(String(terrain.globalMinM));
             return;
         }
-        const metres = Math.round(typed);
-        const changed = metres !== terrain.globalMinM;
+        const { metres, changed } = change;
         terrain.globalMinM = metres;
         settings.minClearanceCm = metres * 100;
         saveSettings();
         $('#MPdefaultMinAgl').val(String(metres));
 
-        if (changed && terrain.minFromFc && CONFIGURATOR.connectionValid) {
+        if (change.writeToFc) {
             // Same pattern as the multi-mission index: the log line only appears once
             // the setting was accepted and the EEPROM write was answered.
             mspHelper.setSetting("terrain_nav_min_agl", metres * 100, function () {
@@ -2978,34 +2948,24 @@ function iconKey(filename) {
         const terrainLegs = terrainLegsOf(analysis);
         if (!terrainLegs.length) return;
 
-        const problems = [];
         let checked = 0;
-        const status = await queryTerrainStatus();
-        if (!status) {
-            problems.push(i18n.getMessage('missionTerrainFcStock'));
-        } else if (!status.enabled) {
-            problems.push(i18n.getMessage('missionTerrainFcDisabled'));
-        } else if (status.ioFailure) {
-            problems.push(i18n.getMessage('missionTerrainFcCardFailure'));
-        } else if (status.armed) {
-            problems.push(i18n.getMessage('missionTerrainFcArmed'));
-        } else {
+        let sorted = null;
+        const stop = terrainCheckStop(await queryTerrainStatus());
+        if (!stop) {
             // One entry per waypoint at either end of a terrain leg.
             const wanted = terrainCheckPoints(analysis, terrainLegs);
             const result = await queryTerrainHeights(wanted);
-            const sorted = sortTerrainCheck(wanted, result);
-            const missing = sorted.missing;
-            const differing = sorted.differing;
+            sorted = sortTerrainCheck(wanted, result);
             checked = sorted.checked;
-            if (missing.length) problems.push(i18n.getMessage('missionTerrainFcMissing', [missing.join(', ')]));
-            if (differing.length) problems.push(i18n.getMessage('missionTerrainFcDiffers', [differing.join(', ')]));
         }
+        const problems = terrainCheckProblems(stop, sorted).map(({ code, labels }) =>
+            i18n.getMessage(TerrainCheckMessage[code], labels ? [labels.join(', ')] : undefined));
 
         if (problems.length) {
             problems.forEach(text => GUI.log(text));
             dialog.alert(problems.join('\n\n'));
         } else {
-            GUI.log(i18n.getMessage('missionTerrainFcOk', [String(checked)]));
+            GUI.log(i18n.getMessage(TerrainCheckMessage.OK, [String(checked)]));
         }
     }
 
