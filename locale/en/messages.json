@@ -393,12 +393,6 @@
     "mapgenOfflineData": {
         "message": "Offline Data"
     },
-    "mapgenTerrainFolder": {
-        "message": "Terrain Folder"
-    },
-    "mapgenTerrainFolderHint": {
-        "message": "Terrain files (.TER) are kept here. Mission Control reads them, and they copy straight to the flight controller's SD card."
-    },
     "mapgenTerrainFolderChoose": {
         "message": "Click to choose another folder"
     },
@@ -408,11 +402,11 @@
     "mapgenTerrainFolderDefault": {
         "message": "Restore default"
     },
-    "mapgenOfflineHint": {
-        "message": "Build terrain files and download map imagery for an area ahead of time, so it is ready without internet. Imagery is kept in this folder:"
+    "mapgenFolderClear": {
+        "message": "Clear"
     },
-    "mapgenOfflineChangeFolder": {
-        "message": "Change Folder"
+    "mapgenOfflineHint": {
+        "message": "Download a large region ahead of time for use without internet. .TER files go into the Terrain files folder, imagery into the Map imagery folder."
     },
     "mapgenOfflineRegion": {
         "message": "Region"
@@ -420,14 +414,8 @@
     "mapgenOfflineZoom": {
         "message": "Imagery to zoom"
     },
-    "mapgenOfflineSatellite": {
-        "message": "Esri satellite"
-    },
-    "mapgenOfflineStreet": {
-        "message": "Esri street map"
-    },
-    "mapgenOfflineLabels": {
-        "message": "Esri road labels"
+    "mapgenOfflineImagery": {
+        "message": "Also download map imagery for offline display."
     },
     "mapgenOfflineDownload": {
         "message": "Download for Offline Use"
@@ -5787,11 +5775,8 @@
     "missionTerrainFolderDefault": {
         "message": "Restore default"
     },
-    "missionTerrainFolderCount": {
-        "message": "$1 terrain files, $2."
-    },
-    "missionTerrainFolderCountOne": {
-        "message": "$1 terrain file, $2."
+    "missionTerrainFolderClear": {
+        "message": "Clear"
     },
     "missionTerrainFolderNotFound": {
         "message": "The terrain folder cannot be opened: $1"

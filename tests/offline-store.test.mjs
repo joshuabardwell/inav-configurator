@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm, writeFile, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { downloadToFile, writeFileAtomic, copyFileAtomic, ensureFolder, ensureParentDir, makeDir, listFiles, dirSize, diskFree } from '../js/main/offline_store.js';
+import { downloadToFile, writeFileAtomic, copyFileAtomic, ensureFolder, ensureParentDir, makeDir, listFiles, dirSize, diskFree, moveOldImageryFolder } from '../js/main/offline_store.js';
 
 async function withTempDir(fn) {
     const dir = await mkdtemp(path.join(tmpdir(), 'offline-store-'));
@@ -105,4 +105,35 @@ test('downloadToFile refuses non-https URLs and skips existing files', () => wit
     assert.equal((await downloadToFile('http://example.com/x', dest)).status, 'error');
     await writeFile(dest, 'x');
     assert.equal((await downloadToFile('https://example.invalid/x', dest, { skipIfExists: true })).status, 'exists');
+}));
+
+test('map imagery moves once from offline_terrain to map_imagery', () => withTempDir(async dir => {
+    const tile = path.join('imagery', 'esri_satellite', '5', '1', '2.jpg');
+    // Nothing to move.
+    assert.equal(await moveOldImageryFolder(dir, ''), 'no old folder');
+    // The tiles move; offline_terrain, left empty, goes.
+    await mkdir(path.dirname(path.join(dir, 'offline_terrain', tile)), { recursive: true });
+    await writeFile(path.join(dir, 'offline_terrain', tile), 'jpg');
+    assert.equal(await moveOldImageryFolder(dir, ''), 'moved');
+    assert.equal(await readFile(path.join(dir, 'map_imagery', tile), 'utf8'), 'jpg');
+    assert.deepEqual(await listFiles(dir), []);
+    await assert.rejects(readFile(path.join(dir, 'offline_terrain', tile)));
+    await assert.rejects(mkdir(path.join(dir, 'map_imagery')));   // still there
+    // Run again: nothing left to move.
+    assert.equal(await moveOldImageryFolder(dir, ''), 'no old folder');
+}));
+
+test('map imagery is not moved over a new folder, nor for a folder of the user\'s own', () => withTempDir(async dir => {
+    const oldTile = path.join(dir, 'offline_terrain', 'imagery', 'a.jpg');
+    await mkdir(path.dirname(oldTile), { recursive: true });
+    await writeFile(oldTile, 'old');
+    await writeFile(path.join(dir, 'offline_terrain', 'other.txt'), 'x');
+    assert.equal(await moveOldImageryFolder(dir, 'D:\\Tiles'), 'custom folder');
+    await mkdir(path.join(dir, 'map_imagery', 'imagery'), { recursive: true });
+    assert.equal(await moveOldImageryFolder(dir, ''), 'new folder exists');
+    assert.equal(await readFile(oldTile, 'utf8'), 'old');
+    // Moved, but offline_terrain still holds another file, so it stays.
+    await rm(path.join(dir, 'map_imagery'), { recursive: true });
+    assert.equal(await moveOldImageryFolder(dir, ''), 'moved');
+    assert.equal(await readFile(path.join(dir, 'offline_terrain', 'other.txt'), 'utf8'), 'x');
 }));

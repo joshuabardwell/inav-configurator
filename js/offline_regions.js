@@ -220,6 +220,23 @@ export const IMAGERY_LAYERS = {
     },
 };
 
+// The imagery an offline download fetches is the map shown in the Map
+// Generator: its Provider and Map Type. Esri Hybrid is drawn as satellite with
+// the road labels on top, so it downloads both. Other providers can't be
+// downloaded: `blocked` carries the line to show instead.
+export function imageryLayersForView(provider, mapType) {
+    if (provider === 'ESRI') {
+        const layers = { Satellite: ['esri_satellite'], Street: ['esri_street'], Hybrid: ['esri_satellite', 'esri_labels'] }[mapType];
+        if (layers) return { layers, blocked: null };
+    }
+    const blocked = {
+        OSM: 'Download of OpenStreetMap imagery is prohibited by TOS.',
+        GOOGLE: 'Download of Google imagery is prohibited by TOS.',
+        MAPTILER: 'Offline download of MapTiler imagery isn\'t supported.',
+    }[provider] || 'Offline download of this imagery isn\'t supported.';
+    return { layers: [], blocked: blocked + ' Change the Map View Provider above to a different provider.' };
+}
+
 // Imagery size of a download to each zoom from 0 to zMax: entry z is
 // { z, tiles, bytes } for zooms 0..z together, as the downloader always starts
 // at zoom 0. Feeds the size shown next to each choice in the zoom menu.

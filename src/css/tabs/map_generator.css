@@ -702,14 +702,6 @@
     line-height: 1.4;
 }
 
-.tab-map_generator .mapgen-offline-sizes {
-    font-size: 0.85em;
-    color: #999;
-    margin-top: 6px;
-    line-height: 1.6;
-    clear: both;
-}
-
 .tab-map_generator .mapgen-offline-estimate {
     font-size: 0.85em;
     line-height: 1.5;
@@ -741,10 +733,6 @@
     font-weight: bold;
 }
 
-.tab-map_generator .mapgen-offline-sizes a {
-    margin-left: 6px;
-}
-
 .tab-map_generator .mapgen-offline-note {
     font-size: 0.8em;
     color: #888;
@@ -755,4 +743,51 @@
 .tab-map_generator .mapgen-offline-warn {
     color: #c62828;
     font-weight: bold;
+}
+
+/* ── Terrain target: "Map view" heading over Provider and Map Type ─── */
+.tab-map_generator .mapgen-map-view-heading {
+    float: left;
+    clear: both;
+    width: 100%;
+    box-sizing: border-box;
+    margin-top: 4px;
+    padding-top: 6px;
+    border-top: 1px solid #ddd;
+    font-weight: bold;
+    color: #555;
+}
+
+/* ── Terrain target: the two folders at the top of Project Settings ── */
+.tab-map_generator .mapgen-folder-block {
+    clear: both;
+    margin-bottom: 8px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid #ddd;
+}
+
+.tab-map_generator .mapgen-folder-title {
+    color: #555;
+}
+
+/* "Licence notice" link after the elevation source line */
+.tab-map_generator a.mapgen-licence-link {
+    color: inherit;
+    text-decoration: underline;
+    cursor: pointer;
+}
+
+.mapgen-licence-modal p {
+    margin: 0 0 0.8em;
+    line-height: 1.45;
+}
+
+/* The imagery checkbox while the map shown can't be downloaded, and the
+   imagery zoom menu while no imagery will download */
+.tab-map_generator .mapgen-disabled label {
+    color: #aaa;
+}
+
+.tab-map_generator .mapgen-disabled select {
+    opacity: 0.5;
 }

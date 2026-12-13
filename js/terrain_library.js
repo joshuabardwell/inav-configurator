@@ -52,6 +52,7 @@ function defaultIo() {
         },
         writeFileAtomic: (file, data) => api().writeFileAtomic(file, data),
         copyFileAtomic: (src, dest) => api().copyFileAtomic(src, dest),
+        removeFile: (file) => api().rm(file),          // resolves to false, or an error message
         diskFree: (dir) => api().diskFree(dir),
         buildCell: (lat, lon, options) => buildCellTer(lat, lon, options),
         today: () => new Date().toISOString().slice(0, 10)
@@ -160,8 +161,9 @@ export function terrainFilePath(name) {
 
 /*
  * listener(event) is called when the folder is changed
- * ({ type: 'folder', dir }) and when a file was written into it
- * ({ type: 'file', dir, name, lat, lon }). Returns a function that removes it.
+ * ({ type: 'folder', dir }), when a file was written into it
+ * ({ type: 'file', dir, name, lat, lon }) and when it was cleared
+ * ({ type: 'cleared', dir }). Returns a function that removes it.
  */
 export function onTerrainChange(listener) {
     listeners.add(listener);
@@ -292,6 +294,36 @@ export async function listTerrain() {
         });
     }
     return { dir, files, count: files.size, bytes, unlabelled, outdated };
+}
+
+/*
+ * Deletes what this library writes into the active folder: every .TER file,
+ * TERINDEX.TXT and NOTICE.TXT. Anything else in the folder is left alone, as
+ * the user may have pointed the setting at a folder of their own. Refused
+ * while a build is running or queued. Resolves to { removed, failed: [{ name, error }] }.
+ */
+export async function clearTerrain() {
+    if (running.size > 0) {
+        throw new Error('Terrain files are being built. Wait for the build to finish, or abort it, then clear.');
+    }
+    const dir = terrainFolderDir();
+    const result = await withIndexLock(async () => {
+        const ours = new Set([TERRAIN_INDEX_FILE, TERRAIN_NOTICE_FILE]);
+        const names = (await listTerFiles(dir))
+            .map(file => String(file.name))
+            .filter(name => TER_NAME.test(name.toUpperCase()) || ours.has(name.toUpperCase()));
+        const out = { removed: 0, failed: [] };
+        for (const name of names) {
+            const error = await io.removeFile(joinPath(dir, name));
+            if (error) out.failed.push({ name, error: String(error) });
+            else out.removed++;
+        }
+        knownIndex = { dir, files: {} };
+        return out;
+    });
+    imgCache = {};
+    emit({ type: 'cleared', dir });
+    return result;
 }
 
 /*
