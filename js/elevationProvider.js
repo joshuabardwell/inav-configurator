@@ -127,6 +127,12 @@ function makeSampler() {
 function listenToFolder() {
     if (stopListening) stopListening();
     stopListening = io.onTerrainChange(event => {
+        if (event.type === 'cleared' && event.dir === terFolder) {
+            // Every file is gone: nothing remembered about the folder holds.
+            forgetTerFiles();
+            sampler = makeSampler();
+            return;
+        }
         if (event.type !== 'file' || event.dir !== terFolder) return;
         // A file was written: what was remembered about that cell is out of date.
         forgetTerFile(event.name);

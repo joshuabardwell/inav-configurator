@@ -12,7 +12,7 @@ import tcp from './tcp';
 import udp from './udp';
 import serial from './serial';
 import child_process from './child_process';
-import { downloadToFile, abortDownloads, writeFileAtomic, copyFileAtomic, ensureFolder, diskFree, listFiles, dirSize } from './offline_store';
+import { downloadToFile, abortDownloads, writeFileAtomic, copyFileAtomic, ensureFolder, diskFree, listFiles, dirSize, moveOldImageryFolder } from './offline_store';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -111,7 +111,10 @@ app.on('ready', () => {
     }
   );
 
-  createWindow();
+  // Map imagery moved from offline_terrain/ to map_imagery/ (once; see offline_store.js).
+  moveOldImageryFolder(app.getPath('userData'), store.get('mapgen_offline_dir', ''))
+    .then(result => console.log('Map imagery folder:', result))
+    .finally(() => createWindow());
 });
 
 function createWindow() {

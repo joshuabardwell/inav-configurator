@@ -6,6 +6,7 @@ import {
     cellsForBounds, cellsForRange, wrapLon,
     REGIONS, regionById, lonToTileX, latToTileY, tileRanges, tilesInRanges,
     imageryLocalPath, imageryTotalsByZoom, planDownload, formatBytes, formatDuration,
+    imageryLayersForView, IMAGERY_LAYERS,
 } from '../js/offline_regions.js';
 
 const keys = cells => cells.map(c => `${c.lat}_${c.lon}`);
@@ -194,4 +195,18 @@ test('imageryTotalsByZoom adds up from zoom 0 and matches planDownload', () => {
     assert.equal(wrap[6].tiles, p.imagery.tiles);
     // No layers: tiles are counted, bytes are zero.
     assert.equal(imageryTotalsByZoom(bounds, [], 3)[3].bytes, 0);
+});
+
+test('offline imagery follows the map shown: Esri only', () => {
+    assert.deepEqual(imageryLayersForView('ESRI', 'Satellite'), { layers: ['esri_satellite'], blocked: null });
+    assert.deepEqual(imageryLayersForView('ESRI', 'Street'), { layers: ['esri_street'], blocked: null });
+    // Hybrid is drawn as satellite with the road labels on top.
+    assert.deepEqual(imageryLayersForView('ESRI', 'Hybrid'), { layers: ['esri_satellite', 'esri_labels'], blocked: null });
+    for (const type of ['Satellite', 'Street', 'Hybrid']) {
+        for (const id of imageryLayersForView('ESRI', type).layers) assert.ok(IMAGERY_LAYERS[id], id);
+    }
+    assert.deepEqual(imageryLayersForView('OSM', 'Street'), { layers: [], blocked: 'Download of OpenStreetMap imagery is prohibited by TOS. Change the Map View Provider above to a different provider.' });
+    assert.deepEqual(imageryLayersForView('GOOGLE', 'Hybrid'), { layers: [], blocked: 'Download of Google imagery is prohibited by TOS. Change the Map View Provider above to a different provider.' });
+    assert.deepEqual(imageryLayersForView('MAPTILER', 'Topo'), { layers: [], blocked: 'Offline download of MapTiler imagery isn\'t supported. Change the Map View Provider above to a different provider.' });
+    assert.equal(imageryLayersForView('ESRI', 'Winter').layers.length, 0);
 });

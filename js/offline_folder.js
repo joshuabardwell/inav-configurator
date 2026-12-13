@@ -7,8 +7,7 @@
  * it is read or written. Electron only: the web build has no file system.
  *
  * Terrain files (.TER) are not kept here: they have their own folder
- * (js/terrain_library.js). Earlier versions kept raw elevation downloads in
- * elevation/<source>/ here; nothing reads them any more.
+ * (js/terrain_library.js).
  */
 
 import store from './store.js';
@@ -18,7 +17,7 @@ export function offlineFolderAvailable() {
 }
 
 export function offlineFolderDefaultDir() {
-    return globalThis.electronAPI.appGetPath('userData') + '/offline_terrain';
+    return globalThis.electronAPI.appGetPath('userData') + '/map_imagery';
 }
 
 export function offlineFolderDir() {

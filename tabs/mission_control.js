@@ -94,9 +94,10 @@ import {
 import { COPERNICUS_NOTICE_1 } from './../js/terrain_elevation.js';
 import { formatBytes } from './../js/offline_regions.js';
 import {
-    listTerrain, onTerrainChange, setTerrainFolder, terrainFileInfo, terrainFolderDir, terrainFolderIsDefault,
+    clearTerrain, listTerrain, onTerrainChange, setTerrainFolder, terrainFileInfo, terrainFolderDir, terrainFolderIsDefault,
     terrainFolderParentDir, terrainLibraryAvailable
 } from './../js/terrain_library.js';
+import { folderBlockState, folderClearQuestion } from './../js/folder_block.js';
 import {
     AltitudeReason, MIN_AGL_DEFAULT_M, MIN_AGL_HIGHEST_M, MIN_AGL_LOWEST_M, TerrainDefaults, TerrainMode,
     analyseClearance, clearTerrainBits, legMinM, legMinOverrideM, sampleLegs, supportsTerrainOptions,
@@ -2627,14 +2628,13 @@ function iconKey(filename) {
     }
 
     let terrainFolderDisplayRun = 0;
+    let terrainFolderListing = null;    // the folder as last listed, for Clear's question
 
     async function refreshTerrainFolderDisplay() {
         if (!terrainLibraryAvailable()) return;
         const run = ++terrainFolderDisplayRun;
         const folder = terrainFolderDir();
         $('#MPterrainFolderPath').text(folder);
-        // "Restore default" is greyed out while the default folder is the active one.
-        $('#MPterrainFolderDefault').toggleClass('terrainFolder-off', terrainFolderIsDefault());
         let listing = null;
         try {
             listing = await listTerrain();      // also reads the index the source labels use
@@ -2642,10 +2642,14 @@ function iconKey(filename) {
             listing = null;
         }
         if (run !== terrainFolderDisplayRun) return;    // asked again while reading
-        $('#MPterrainFolderCount').text(listing
-            ? i18n.getMessage(listing.count === 1 ? 'missionTerrainFolderCountOne' : 'missionTerrainFolderCount',
-                [String(listing.count), formatBytes(listing.bytes)])
-            : '');
+        terrainFolderListing = listing;
+        // The same rules as the Map Generator's folder blocks (js/folder_block.js).
+        const state = folderBlockState('terrain', {
+            isDefault: terrainFolderIsDefault(), files: listing ? listing.count : null, bytes: listing ? listing.bytes : null,
+        });
+        $('#MPterrainFolderDefault').toggleClass('terrainFolder-off', state.defaultOff);
+        $('#MPterrainFolderClear').toggleClass('terrainFolder-off', state.clearOff);
+        $('#MPterrainFolderCount').text(state.countText);
     }
 
     /* Everything on screen that was computed from the old source is looked up again. */
@@ -8535,6 +8539,24 @@ function iconKey(filename) {
         $('#MPterrainFolderDefault').on('click', function (event) {
             event.preventDefault();
             applyTerrainFolder(null);
+        });
+
+        // Deletes the terrain files (and the index and notice); other files in the
+        // folder stay. The display comes back through onTerrainFolderChange.
+        $('#MPterrainFolderClear').on('click', async function (event) {
+            event.preventDefault();
+            const listing = terrainFolderListing;
+            if (!listing || listing.count === 0) return;
+            const question = folderClearQuestion('terrain', { files: listing.count, bytes: listing.bytes, dir: terrainFolderDir() });
+            if (!await globalThis.electronAPI.confirmDialog(question)) return;
+            try {
+                const result = await clearTerrain();
+                if (result.failed.length) {
+                    GUI.log(`Could not delete ${result.failed.length} terrain file(s): ${result.failed[0].error}`);
+                }
+            } catch (error) {
+                GUI.log(error.message);
+            }
         });
 
         $('#elevationBuildAtWP').on('click', function (event) {

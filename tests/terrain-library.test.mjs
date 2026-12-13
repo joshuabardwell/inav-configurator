@@ -5,7 +5,7 @@ import {
     configureTerrainLibrary, terrainLibraryAvailable,
     terrainFolderDir, terrainFolderDefaultDir, terrainFolderParentDir, terrainFolderIsDefault, setTerrainFolder,
     terrainFilePath, onTerrainChange, parseTerrainIndex, listTerrain, terrainFileInfo,
-    terFileBytes, buildTerrain, terrainBuildPending, copyTerrainTo, copyFailureText, terrainNoticeText,
+    terFileBytes, buildTerrain, terrainBuildPending, copyTerrainTo, copyFailureText, terrainNoticeText, clearTerrain,
     TERRAIN_FOLDER_KEY, TERRAIN_INDEX_FILE, TERRAIN_NOTICE_FILE, TerrainFileState
 } from '../js/terrain_library.js';
 import { TER_GENERATOR_VERSION } from '../js/terrain_build.js';
@@ -41,6 +41,7 @@ function fakeHost({ settings = {}, files = {}, free = 500e9, buildCell = null, k
             disk.set(dest, disk.get(src));
             return false;
         },
+        removeFile: async (file) => (disk.delete(file) ? false : 'ENOENT'),
         diskFree: async () => free,
         buildCell: buildCell || (async (lat, lon, options) => {
             builds.push({ lat, lon });
@@ -411,4 +412,57 @@ test('copyFailureText gives the count and the reason of the first failed copy', 
     fakeHost({ files: { [DEFAULT_DIR + '/N47E008.TER']: 'aaaa' } });
     const result = await copyTerrainTo(['N47E008.TER', 'N10E010.TER'], 'E:');
     assert.equal(copyFailureText(result.failed), '1 error(s). First: N10E010.TER: not in the terrain folder');
+});
+
+test('clearTerrain deletes the terrain files, the index and the notice, and nothing else', async () => {
+    const { disk } = fakeHost({
+        files: {
+            [DEFAULT_DIR + '/N47E008.TER']: new Uint8Array(8),
+            [DEFAULT_DIR + '/s01w002.ter']: new Uint8Array(4),
+            [DEFAULT_DIR + '/' + TERRAIN_INDEX_FILE]: '{"files":{}}',
+            [DEFAULT_DIR + '/' + TERRAIN_NOTICE_FILE]: 'notice',
+            [DEFAULT_DIR + '/my notes.txt']: 'keep me',
+            [DEFAULT_DIR + '/N47E008.TER.bak']: 'keep me too',
+            [DOCS + '/INAV Terrain/Other/N10E010.TER']: new Uint8Array(4),
+        },
+    });
+    const events = [];
+    onTerrainChange(event => events.push(event));
+    const result = await clearTerrain();
+    assert.deepEqual(result, { removed: 4, failed: [] });
+    assert.deepEqual([...disk.keys()].sort(), [
+        DEFAULT_DIR + '/N47E008.TER.bak',
+        DEFAULT_DIR + '/my notes.txt',
+        DOCS + '/INAV Terrain/Other/N10E010.TER',
+    ]);
+    assert.deepEqual(events, [{ type: 'cleared', dir: DEFAULT_DIR }]);
+    assert.equal((await listTerrain()).count, 0);
+});
+
+test('clearTerrain reports files it could not delete', async () => {
+    fakeHost({ files: { [DEFAULT_DIR + '/N47E008.TER']: new Uint8Array(8) } });
+    configureTerrainLibrary({
+        available: () => true,
+        storeGet: (key, fallback) => fallback,
+        storeSet: () => {},
+        documentsDir: () => DOCS,
+        listFiles: async () => [{ name: 'N47E008.TER', size: 8 }],
+        removeFile: async () => 'EBUSY',
+    });
+    assert.deepEqual(await clearTerrain(), { removed: 0, failed: [{ name: 'N47E008.TER', error: 'EBUSY' }] });
+});
+
+test('clearTerrain is refused while a build is running', async () => {
+    let finish;
+    const gate = new Promise(resolve => { finish = resolve; });
+    const { disk } = fakeHost({
+        files: { [DEFAULT_DIR + '/N10E010.TER']: new Uint8Array(4) },
+        buildCell: async () => { await gate; return { name: 'x', bytes: new Uint8Array(4), source: 'copernicus' }; },
+    });
+    const build = buildTerrain([{ lat: 47, lon: 8 }]);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    await assert.rejects(clearTerrain(), /being built/);
+    assert.ok(disk.has(DEFAULT_DIR + '/N10E010.TER'));
+    finish();
+    await build;
 });

@@ -1,10 +1,10 @@
-// File helpers for the Map Generator's offline data folder (terrain elevation
-// files and map imagery). Runs in the Electron main process so large downloads
+// File helpers for the Map Generator's offline data folder (map imagery) and
+// the copies to the SD card. Runs in the Electron main process so large downloads
 // stream straight to disk instead of passing through the renderer. No Electron
 // imports: tests/offline-store.test.mjs runs it under plain node.
 
 import { createWriteStream } from 'node:fs';
-import { copyFile, mkdir, rename, rm, stat, statfs, readdir, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, rename, rm, rmdir, stat, statfs, readdir, writeFile } from 'node:fs/promises';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import path from 'node:path';
@@ -184,4 +184,30 @@ export async function dirSize(dir) {
         } catch { /* removed while walking */ }
     }
     return { bytes, files };
+}
+
+// Map imagery used to be kept in <userData>/offline_terrain/imagery; it is now
+// in <userData>/map_imagery/imagery. Moves it once, as one rename of the
+// imagery folder (same drive, so it is moved whole or not at all). Nothing is
+// moved when the user chose a folder of their own (customDir), when there is
+// no old folder, or when the new one already exists. The old offline_terrain
+// folder is removed only if the move left it empty.
+// Returns 'moved', or why nothing was moved.
+export async function moveOldImageryFolder(userData, customDir) {
+    if (customDir) return 'custom folder';
+    const oldRoot = path.join(userData, 'offline_terrain');
+    const oldDir = path.join(oldRoot, 'imagery');
+    const newDir = path.join(userData, 'map_imagery', 'imagery');
+    if (!await exists(oldDir)) return 'no old folder';
+    if (await exists(newDir)) return 'new folder exists';
+    try {
+        await makeDir(path.dirname(newDir));
+        await rename(oldDir, newDir);
+    } catch (err) {
+        return String(err?.message || err);
+    }
+    try {
+        if ((await readdir(oldRoot)).length === 0) await rmdir(oldRoot);
+    } catch { /* left in place */ }
+    return 'moved';
 }

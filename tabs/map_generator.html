@@ -33,6 +33,9 @@
 
                         <div id="mapgen_terrain_source_note" style="font-size:10px; color:#888; margin:2px 0 6px; line-height:1.45; display:none;"></div>
 
+                        <!-- Terrain target only: Provider and Map Type pick the map shown here -->
+                        <div id="mapgen_map_view_heading" class="mapgen-map-view-heading" style="display:none;">Map view</div>
+
                         <div class="select">
                             <select id="mapgen_provider">
                                 <option value="OSM" selected>Standard Map (OSM)</option>
@@ -68,6 +71,32 @@
                         <div class="spacer_box_title" data-i18n="mapgenProjectSettings">Project Settings</div>
                     </div>
                     <div class="spacer_box">
+                        <!-- Terrain target, desktop app: where the terrain files and the map imagery are kept -->
+                        <div id="mapgen_terrain_folder_box" class="mapgen-folder-block" style="display:none;">
+                            <div class="mapgen-folder-title">Terrain files stored in:</div>
+                            <a class="terrainFolder-path" id="mapgen_terrain_folder_path" href="#" data-i18n_title="mapgenTerrainFolderChoose" title="Click to choose another folder"></a>
+                            <div class="terrainFolder-actions">
+                                <a id="mapgen_terrain_folder_default" href="#" data-i18n="mapgenTerrainFolderDefault">Restore default</a>
+                                <span class="terrainFolder-sep"></span>
+                                <a id="mapgen_terrain_folder_open" href="#" data-i18n="mapgenTerrainFolderOpen">Open folder</a>
+                                <span class="terrainFolder-sep"></span>
+                                <a id="mapgen_terrain_folder_clear" href="#" data-i18n="mapgenFolderClear">Clear</a>
+                            </div>
+                            <div class="terrainFolder-count" id="mapgen_terrain_folder_info"></div>
+                        </div>
+                        <div id="mapgen_imagery_folder_box" class="mapgen-folder-block" style="display:none;">
+                            <div class="mapgen-folder-title">Map imagery stored in:</div>
+                            <a class="terrainFolder-path" id="mapgen_offline_dir" href="#" data-i18n_title="mapgenTerrainFolderChoose" title="Click to choose another folder"></a>
+                            <div class="terrainFolder-actions">
+                                <a id="mapgen_offline_dir_default" href="#" data-i18n="mapgenTerrainFolderDefault">Restore default</a>
+                                <span class="terrainFolder-sep"></span>
+                                <a id="mapgen_offline_dir_open" href="#" data-i18n="mapgenTerrainFolderOpen">Open folder</a>
+                                <span class="terrainFolder-sep"></span>
+                                <a id="mapgen_offline_dir_clear" href="#" data-i18n="mapgenFolderClear">Clear</a>
+                            </div>
+                            <div class="terrainFolder-count" id="mapgen_offline_dir_info"></div>
+                        </div>
+
                         <div class="number">
                             <input type="text" id="mapgen_project_name" value="MyLocalField" maxlength="32" />
                             <label for="mapgen_project_name"><span data-i18n="mapgenProjectName">Project Folder Name</span></label>
@@ -84,13 +113,6 @@
                             </div>
                         </div>
                         <div id="mapgen_hint_tiles" style="font-size:10px; color:#888; margin:2px 0 4px; font-style:italic;">Hint: Each extra zoom level ≈ 4× more tiles. Keep the area small or lower max zoom (when large area selected) to avoid long syncs and rate limits.</div>
-                        <div id="mapgen_hint_terrain" style="font-size:10px; color:#888; margin:2px 0 4px; font-style:italic; display:none;">Hint: One .TER file per 1°×1° grid square (~111 km), 30m resolution. Ocean depths are clamped to 0m.</div>
-
-                        <div id="mapgen_terrain_alt_row" class="checkbox mapgen-overwrite-row" style="display:none;">
-                            <input type="checkbox" id="mapgen_terrain_alt_toggle" />
-                            <label for="mapgen_terrain_alt_toggle"><span>Live Altitude</span></label>
-                        </div>
-                        <div id="mapgen_terrain_alt_hint" style="font-size:10px; color:#ff9800; margin:2px 0 4px; font-style:italic; display:none;">Altitude is read from the .TER files in the terrain folder: it shows where a file has been built, with no server request.</div>
 
                         <div class="select">
                             <select id="mapgen_area_unit">
@@ -104,27 +126,13 @@
                     </div>
                 </div>
 
-                <div id="mapgen_terrain_folder_box" class="config-section gui_box grey" style="display:none;">
-                    <div class="gui_box_titlebar">
-                        <div class="spacer_box_title" data-i18n="mapgenTerrainFolder">Terrain Folder</div>
-                    </div>
-                    <div class="spacer_box">
-                        <div class="mapgen-offline-hint" data-i18n="mapgenTerrainFolderHint">Terrain files (.TER) are kept here. Mission Control reads them, and they copy straight to the flight controller's SD card.</div>
-                        <a class="terrainFolder-path" id="mapgen_terrain_folder_path" href="#" data-i18n_title="mapgenTerrainFolderChoose" title="Click to choose another folder"></a>
-                        <div class="terrainFolder-actions">
-                            <a id="mapgen_terrain_folder_default" href="#" data-i18n="mapgenTerrainFolderDefault">Restore default</a>
-                            <span class="terrainFolder-sep"></span>
-                            <a id="mapgen_terrain_folder_open" href="#" data-i18n="mapgenTerrainFolderOpen">Open folder</a>
-                        </div>
-                        <div class="terrainFolder-count" id="mapgen_terrain_folder_info"></div>
-                    </div>
-                </div>
-
                 <div class="config-section gui_box grey">
                     <div class="gui_box_titlebar">
                         <div class="spacer_box_title" data-i18n="mapgenSdCard">SD Card</div>
                     </div>
                     <div class="spacer_box">
+                        <!-- Terrain target only -->
+                        <div id="mapgen_sd_terrain_hint" class="mapgen-offline-hint" style="display:none;">Export .TER files from Terrain files folder to SD card for use on FC.</div>
                         <a id="mapgen_link_sd" class="btn" href="#" data-i18n="mapgenLinkSD">Select SD Card Folder</a>
                         <a id="mapgen_eject_sd" class="btn mapgen-eject-btn" href="#" style="display:none;" data-i18n="mapgenEjectSD">Eject SD Card</a>
                         <div id="mapgen_sd_path" class="mapgen-sd-path" data-i18n="mapgenNoSdLinked">No SD card folder selected</div>
@@ -172,9 +180,7 @@
                         <div class="spacer_box_title" data-i18n="mapgenOfflineData">Offline Data</div>
                     </div>
                     <div class="spacer_box">
-                        <div class="mapgen-offline-hint" data-i18n="mapgenOfflineHint">Build terrain files and download map imagery for an area ahead of time, so it is ready without internet. Imagery is kept in this folder:</div>
-                        <div class="mapgen-sd-path" id="mapgen_offline_dir"></div>
-                        <a id="mapgen_offline_change" class="btn" href="#" data-i18n="mapgenOfflineChangeFolder">Change Folder</a>
+                        <div class="mapgen-offline-hint" data-i18n="mapgenOfflineHint">Download a large region ahead of time for use without internet. .TER files go into the Terrain files folder, imagery into the Map imagery folder.</div>
 
                         <div class="select">
                             <select id="mapgen_offline_region"></select>
@@ -185,21 +191,12 @@
                             <label for="mapgen_offline_zoom"><span data-i18n="mapgenOfflineZoom">Imagery to zoom</span></label>
                         </div>
                         <div class="checkbox mapgen-overwrite-row">
-                            <input type="checkbox" id="mapgen_offline_sat" checked />
-                            <label for="mapgen_offline_sat"><span data-i18n="mapgenOfflineSatellite">Esri satellite</span></label>
+                            <input type="checkbox" id="mapgen_offline_imagery" checked />
+                            <label for="mapgen_offline_imagery"><span data-i18n="mapgenOfflineImagery">Also download map imagery for offline display.</span></label>
                         </div>
-                        <div class="checkbox mapgen-overwrite-row">
-                            <input type="checkbox" id="mapgen_offline_street" />
-                            <label for="mapgen_offline_street"><span data-i18n="mapgenOfflineStreet">Esri street map</span></label>
-                        </div>
-                        <div class="checkbox mapgen-overwrite-row">
-                            <input type="checkbox" id="mapgen_offline_labels" checked />
-                            <label for="mapgen_offline_labels"><span data-i18n="mapgenOfflineLabels">Esri road labels</span></label>
-                        </div>
+                        <div id="mapgen_offline_imagery_blocked" class="mapgen-offline-note" style="display:none;"></div>
                         <div id="mapgen_offline_estimate" class="mapgen-offline-estimate"></div>
 
-                        <div id="mapgen_offline_sizes" class="mapgen-offline-sizes"></div>
-                        <a id="mapgen_clear_hgt_cache" class="btn" href="#" style="display:none; margin-top:6px;">Delete old elevation cache</a>
                     </div>
                 </div>
 

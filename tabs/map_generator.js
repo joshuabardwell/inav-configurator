@@ -18,20 +18,21 @@ import { globalSettings, UnitType } from './../js/globalSettings';
 import JSZip from 'jszip';
 import { terrainDatFilename } from './../js/terrain_ter.js';
 import {
-    estimateDatSizeMB, COPERNICUS_NOTICE_1, COPERNICUS_NOTICE_2, TERRAIN_ATTR_COPERNICUS, HGT_GRID_BYTES,
+    estimateDatSizeMB, COPERNICUS_NOTICE_1, COPERNICUS_NOTICE_2, TERRAIN_ATTR_COPERNICUS,
 } from './../js/terrain_elevation.js';
 import {
     cellsForBounds, cellsForRange, cellBuildEstimate,
     REGIONS, regionById, BOX_IMAGERY_ZOOM, IMAGERY_LAYERS, imageryLocalPath, tilesInRanges,
-    imageryTotalsByZoom, planDownload, formatBytes, formatDuration, CELL_INDEX_INFO,
+    imageryTotalsByZoom, planDownload, formatBytes, formatDuration, CELL_INDEX_INFO, imageryLayersForView,
 } from './../js/offline_regions.js';
 import { buildCellTer, pruneImageCache } from './../js/terrain_build.js';
 import {
-    buildTerrain, copyFailureText, copyTerrainTo, listTerrain, onTerrainChange, setTerrainFolder, terrainFilePath,
+    buildTerrain, clearTerrain, copyFailureText, copyTerrainTo, listTerrain, onTerrainChange, setTerrainFolder, terrainFilePath,
     terrainFolderDir, terrainFolderIsDefault, terrainFolderParentDir, terrainLibraryAvailable, terrainNoticeText,
     TERRAIN_NOTICE_FILE, TerrainFileState,
 } from './../js/terrain_library.js';
 import { forgetTerFiles, getElevations } from './../js/elevationProvider.js';
+import { folderBlockState, folderClearQuestion } from './../js/folder_block.js';
 
 // Fix Leaflet default marker icon paths (broken by bundlers)
 delete L.Icon.Default.prototype._getIconUrl;
@@ -42,6 +43,15 @@ L.Icon.Default.mergeOptions({
 });
 
 TABS.map_generator = {};
+
+// Opens the elevation data licence popup (showLicenceNotice in initialize).
+const LICENCE_LINK = '<a href="#" class="mapgen-licence-link">Licence notice</a>';
+
+// A path as Windows writes it, for display: the offline folder's default is
+// joined with '/' onto a path with backslashes.
+function displayPath(p) {
+    return p && p.includes('\\') ? p.replace(/\//g, '\\') : p;
+}
 
 // ─── Tile math ──────────────────────────────────────────────────────────
 function lon2tile(lon, zoom) {
@@ -372,56 +382,11 @@ const tileCache = {
     },
 };
 
-// ─── The old IndexedDB elevation cache ─────────────────────────────────────
-// Earlier versions kept decoded elevation grids here (about 26 MB each).
-// Nothing reads or writes them any more: terrain files are built straight
-// into the terrain folder. This only finds the database, so the user can
-// delete what is left in it.
-const oldElevationCache = {
-    NAME: 'terrainHgtCache',
-
-    // Number of grids still stored; 0 when there is no database. Looks the
-    // database up first: opening one that does not exist would create it.
-    async count() {
-        try {
-            const all = await indexedDB.databases?.();
-            if (!all || !all.some(db => db.name === this.NAME)) return 0;
-            return await new Promise(resolve => {
-                const req = indexedDB.open(this.NAME);
-                req.onerror = () => resolve(0);
-                req.onsuccess = e => {
-                    const db = e.target.result;
-                    if (!db.objectStoreNames.contains('hgt')) {
-                        db.close();
-                        resolve(0);
-                        return;
-                    }
-                    const count = db.transaction('hgt', 'readonly').objectStore('hgt').count();
-                    count.onsuccess = () => { db.close(); resolve(count.result); };
-                    count.onerror = () => { db.close(); resolve(0); };
-                };
-            });
-        } catch (_) {
-            return 0;
-        }
-    },
-
-    remove() {
-        return new Promise(resolve => {
-            const req = indexedDB.deleteDatabase(this.NAME);
-            req.onsuccess = () => resolve();
-            req.onerror = () => resolve();
-            req.onblocked = () => resolve();
-        });
-    },
-};
-
 // ─── Offline data folder (map imagery) ─────────────────────────────────────
 // Region and box downloads put map tiles here, and the map shows them without
 // a connection. Electron only: the web build has no file system. Terrain
 // files are not kept here: they live in the terrain folder
-// (js/terrain_library.js). An elevation/ subfolder may be left over from
-// earlier versions, which kept raw elevation downloads in it.
+// (js/terrain_library.js).
 const offlineStore = {
     available() {
         return offlineFolderAvailable();
@@ -566,6 +531,8 @@ TABS.map_generator.initialize = function (callback) {
         let liveAltSequence = 0;
         let preTerrainZoom = null;
         let terrainRunController = null;    // aborts the terrain build or copy shown in the modal
+        let terrainListing = null;          // the terrain folder as last listed (count, bytes)
+        let imageryListing = null;          // the imagery folder as last measured (files, bytes)
         let offlineJob = null;              // the offline download shown in the modal, if any
         let terrainFiles = new Map();       // .TER files in the terrain folder, by name (listTerrain)
         let terrainFilesGen = 0;            // bumped each time terrainFiles is re-read
@@ -1208,6 +1175,7 @@ TABS.map_generator.initialize = function (callback) {
             $('#mapgen_area_unit').val(globalSettings.unitType === UnitType.imperial ? 'mi2' : 'km2');
             syncMapOptions();
             switchMapLayer();
+            syncOfflineImageryChoice();
             map.setView([42.6977, 23.3219], 12);
             triggerUpdate();
             refreshScale();
@@ -1616,6 +1584,41 @@ TABS.map_generator.initialize = function (callback) {
         initOfflinePanel();
         updateTerrainMode();
 
+        // ── Elevation data licence ──────────────────────────────────
+        // The WorldDEM-30 notices sit behind a "Licence notice" link wherever the
+        // tab names the elevation source; the popup shows the same text as the
+        // NOTICE.TXT kept with the files. Only the first notice's first letter is
+        // capitalised for display; the stored text stays as the licence prints it.
+        function showLicenceNotice() {
+            const esc = s => $('<span>').text(s).html();
+            const first = COPERNICUS_NOTICE_1.charAt(0).toUpperCase() + COPERNICUS_NOTICE_1.slice(1);
+            const html =
+                '<div class="mapgen-licence-modal">' +
+                '<p>Elevation source: Copernicus WorldDEM-30 (GLO-30), 30 m<br>' +
+                '<a href="https://registry.opendata.aws/copernicus-dem/" target="_blank">https://registry.opendata.aws/copernicus-dem/</a></p>' +
+                `<p>${esc(first)}</p>` +
+                `<p>${esc(COPERNICUS_NOTICE_2)}</p>` +
+                '<p>This product is not endorsed by or affiliated with the European Union, ESA, Airbus Defence and Space GmbH or DLR e.V.</p>' +
+                '<p>Elevation data is provided "as is", without any warranty. Always verify terrain clearance before flight.</p>' +
+                '</div>';
+            const modal = new jBox('Modal', {
+                title: 'Elevation data licence',
+                content: html,
+                animation: false,
+                closeButton: 'title',
+                closeOnEsc: true,
+                maxWidth: 560,
+                zIndex: 20000,              // above the tab's own dialog (10000)
+                onCloseComplete() { this.destroy(); },
+            });
+            modal.open();
+        }
+
+        $('.tab-map_generator').on('click', '.mapgen-licence-link', (e) => {
+            e.preventDefault();
+            showLicenceNotice();
+        });
+
         // ── Terrain helper functions ────────────────────────────────
         function isTerrainMode() {
             return $('#mapgen_target').val() === 'terrain';
@@ -1629,11 +1632,7 @@ TABS.map_generator.initialize = function (callback) {
                 map.attributionControl.addAttribution(TERRAIN_ATTR_COPERNICUS);
             }
             $('#mapgen_terrain_source_note').html(
-                'Elevation data: Copernicus GLO-30, global coverage incl. &gt;60°N. NASA SRTM where Copernicus has none.' +
-                '<div style="font-size:9px; color:#666; margin-top:3px;">' +
-                $('<span>').text(COPERNICUS_NOTICE_1).html() + '. ' +
-                $('<span>').text(COPERNICUS_NOTICE_2).html() + '.</div>');
-            $('#mapgen_hint_terrain').text('Hint: One .TER file per 1°×1° grid square (~111 km), 30m resolution. Ocean depths are clamped to 0m.');
+                'Elevation data: Copernicus GLO-30. NASA SRTM where Copernicus has none. ' + LICENCE_LINK);
         }
 
         function getTargetCategory() {
@@ -1733,7 +1732,7 @@ TABS.map_generator.initialize = function (callback) {
             if (!isTerrainMode()) return;
             const layer = drawnItems.getLayers()[0];
             if (!layer) {
-                $('#mapgen_status').html('<span style="color:#ffb300;">Draw a rectangle to select terrain area...</span>');
+                $('#mapgen_status').html('<span style="color:#ffb300;">Draw a rectangle around the area to put on the SD card...</span>');
                 return;
             }
             const bounds = layer.getBounds();
@@ -1767,6 +1766,8 @@ TABS.map_generator.initialize = function (callback) {
             // The elevation data's attribution, and the terrain folder (desktop app only)
             $('#mapgen_terrain_source_note').toggle(isTerrain);
             $('#mapgen_terrain_folder_box').toggle(isTerrain && terrainLibraryAvailable());
+            $('#mapgen_imagery_folder_box').toggle(isTerrain && offlineStore.available());
+            $('#mapgen_map_view_heading').toggle(isTerrain);
             updateTerrainSourceUI();
 
             // Zoom to terrain-friendly level
@@ -1793,13 +1794,10 @@ TABS.map_generator.initialize = function (callback) {
             }
             // Hints
             $('#mapgen_hint_tiles').toggle(!isTerrain);
-            $('#mapgen_hint_terrain').toggle(isTerrain);
-            // Terrain altitude controls
-            $('#mapgen_terrain_alt_row').toggle(isTerrain);
-            if (!isTerrain) {
-                $('#mapgen_terrain_alt_toggle').prop('checked', false);
-                toggleLiveAlt();
-            }
+            // The ground height under the cursor: always shown with the Terrain target
+            setLiveAlt(isTerrain);
+            // The SD Card box's hint
+            $('#mapgen_sd_terrain_hint').toggle(isTerrain);
             // The map keeps the chosen provider and type in terrain mode too, so
             // imagery downloaded for offline use (Esri) can be shown.
             switchMapLayer();
@@ -1813,7 +1811,6 @@ TABS.map_generator.initialize = function (callback) {
             if (isTerrain) {
                 updateTerrainStatus();
             }
-            void updateOldCacheInfo();
             // Offline data panel: terrain mode, desktop app only (needs a folder)
             const showOffline = isTerrain && offlineStore.available();
             $('#mapgen_offline_box').toggle(showOffline);
@@ -1839,11 +1836,11 @@ TABS.map_generator.initialize = function (callback) {
         }
 
         // ── Live altitude readout ───────────────────────────────────
-        function toggleLiveAlt() {
-            liveAltEnabled = $('#mapgen_terrain_alt_toggle').is(':checked');
-            $('#mapgen_alt_output').toggle(liveAltEnabled);
-            $('#mapgen_terrain_alt_hint').toggle(liveAltEnabled);
-            if (!liveAltEnabled) $('#mapgen_alt_output').text('Alt: \u2014');
+        // On with the Terrain target, off for the radio map targets.
+        function setLiveAlt(on) {
+            liveAltEnabled = on;
+            $('#mapgen_alt_output').toggle(on);
+            if (!on) $('#mapgen_alt_output').text('Alt: \u2014');
         }
 
         // The height under the cursor, read from the .TER files in the terrain
@@ -1867,28 +1864,6 @@ TABS.map_generator.initialize = function (callback) {
             }, 150);
         }
 
-        $('#mapgen_terrain_alt_toggle').on('change', toggleLiveAlt);
-
-        // ── Old elevation cache ─────────────────────────────────────
-        // Earlier versions cached decoded elevation grids in IndexedDB. They
-        // are no longer used; the button shows while any are left, to delete them.
-        async function updateOldCacheInfo() {
-            const count = await oldElevationCache.count();
-            if (count > 0) {
-                $('#mapgen_clear_hgt_cache').text(`Delete old elevation cache (${count} grid${count > 1 ? 's' : ''}, ~${formatBytes(count * HGT_GRID_BYTES)}, no longer used)`).show();
-            } else {
-                $('#mapgen_clear_hgt_cache').hide();
-            }
-        }
-
-        $('#mapgen_clear_hgt_cache').on('click', async (e) => {
-            e.preventDefault();
-            const count = await oldElevationCache.count();
-            if (count === 0) return;
-            if (!await globalThis.electronAPI.confirmDialog(`Delete ${count} cached elevation grid(s) (~${formatBytes(count * HGT_GRID_BYTES)})? Terrain files are built without this cache now.`)) return;
-            await oldElevationCache.remove();
-            updateOldCacheInfo();
-        });
 
         // ── Offline data panel ──────────────────────────────────────
         // Builds terrain files into the terrain folder and downloads Esri
@@ -1901,11 +1876,11 @@ TABS.map_generator.initialize = function (callback) {
             const $region = $('#mapgen_offline_region').empty();
             $region.append($('<option>').val('box').text('Drawn box'));
             for (const r of REGIONS) $region.append($('<option>').val(r.id).text(r.name));
-            const savedRegion = store.get('mapgen_offline_region', 'box');
-            $region.val(regionById(savedRegion) ? savedRegion : 'box');
+            // Always starts on the drawn box; the choice is not remembered.
+            $region.val('box');
+            store.delete('mapgen_offline_region');      // left by builds that remembered it
 
             const $zoom = $('#mapgen_offline_zoom').empty();
-            $zoom.append($('<option>').val('-1').text('No imagery'));
             for (let z = 0; z <= BOX_IMAGERY_ZOOM; z++) $zoom.append($('<option>').val(String(z)).text(String(z)));
             setOfflineDefaultZoom();
             updateOfflineDirLabel();
@@ -1916,9 +1891,37 @@ TABS.map_generator.initialize = function (callback) {
             $('#mapgen_offline_zoom').val(String(r ? r.imageryZoom : BOX_IMAGERY_ZOOM));
         }
 
+        // Laid out and worked like the terrain folder above it: the path is the
+        // link that chooses another folder, then "Restore default | Open folder".
         function updateOfflineDirLabel() {
             if (!offlineStore.available()) return;
-            $('#mapgen_offline_dir').text(offlineStore.dir());
+            $('#mapgen_offline_dir').text(displayPath(offlineStore.dir()));
+            $('#mapgen_offline_dir_default').toggleClass('terrainFolder-off', imageryFolderIsDefault());
+        }
+
+        function imageryFolderIsDefault() {
+            return !store.get('mapgen_offline_dir', '');
+        }
+
+        // The imagery a download fetches is the map shown (Provider and Map
+        // Type), Esri only. Other providers grey the checkbox out and say why.
+        function offlineImageryChoice() {
+            return imageryLayersForView($('#mapgen_provider').val(), $('#mapgen_maptype').val());
+        }
+
+        // A blocked provider shows the box unticked; the user's own choice
+        // (stored) comes back when an Esri map is shown again. The zoom menu
+        // only matters while imagery will download.
+        function syncOfflineImageryChoice() {
+            const { blocked } = offlineImageryChoice();
+            $('#mapgen_offline_imagery')
+                .prop('disabled', !!blocked)
+                .prop('checked', !blocked && store.get('mapgen_offline_imagery', true))
+                .closest('.checkbox').toggleClass('mapgen-disabled', !!blocked);
+            $('#mapgen_offline_imagery_blocked').text(blocked || '').toggle(!!blocked);
+            $('#mapgen_offline_zoom').prop('disabled', offlineLayers().length === 0)
+                .closest('.select').toggleClass('mapgen-disabled', offlineLayers().length === 0);
+            updateOfflineEstimate();
         }
 
         // ── Terrain folder ──────────────────────────────────────────
@@ -1936,17 +1939,18 @@ TABS.map_generator.initialize = function (callback) {
             terrainFilesGen++;
             terrainFree = await globalThis.electronAPI.diskFree(terrainFolderDir()) ?? null;
 
+            terrainListing = listing;
             const dir = terrainFolderDir();
             $('#mapgen_terrain_folder_path').text(dir);
-            // "Restore default" is greyed out while the default folder is the active one.
-            $('#mapgen_terrain_folder_default').toggleClass('terrainFolder-off', terrainFolderIsDefault());
-            let summary = 'No terrain files yet.';
-            if (listing && listing.count > 0) {
-                summary = `${listing.count.toLocaleString()} terrain file${listing.count > 1 ? 's' : ''}, ${formatBytes(listing.bytes)}.`;
-                const other = listing.unlabelled + listing.outdated;
-                if (other > 0) {
-                    summary += ` ${other.toLocaleString()} unlabelled or from an older version (amber on the map).`;
-                }
+            const state = folderBlockState('terrain', {
+                isDefault: terrainFolderIsDefault(), files: listing ? listing.count : null, bytes: listing ? listing.bytes : null,
+            });
+            $('#mapgen_terrain_folder_default').toggleClass('terrainFolder-off', state.defaultOff);
+            $('#mapgen_terrain_folder_clear').toggleClass('terrainFolder-off', state.clearOff);
+            let summary = state.countText;
+            const other = listing ? listing.unlabelled + listing.outdated : 0;
+            if (other > 0) {
+                summary += ` ${other.toLocaleString()} unlabelled or from an older version (amber on the map).`;
             }
             $('#mapgen_terrain_folder_info').text(summary);
         }
@@ -1988,31 +1992,41 @@ TABS.map_generator.initialize = function (callback) {
             setTerrainFolder(null);
         });
 
+        // Deletes the terrain files (and the index and notice) from the folder;
+        // other files in it stay. Comes back through terrainFolderChanged.
+        $('#mapgen_terrain_folder_clear').on('click', async (e) => {
+            e.preventDefault();
+            if (!terrainListing || terrainListing.count === 0) return;
+            const question = folderClearQuestion('terrain', {
+                files: terrainListing.count, bytes: terrainListing.bytes, dir: terrainFolderDir(),
+            });
+            if (!await globalThis.electronAPI.confirmDialog(question)) return;
+            try {
+                const result = await clearTerrain();
+                if (result.failed.length) {
+                    $('#mapgen_status').text(`Could not delete ${result.failed.length} file(s): ${result.failed[0].error}`);
+                }
+            } catch (err) {
+                $('#mapgen_status').text(err.message);
+            }
+        });
+
         if (terrainLibraryAvailable()) {
             forgetTerFiles();       // files may have been copied into the folder outside the app
             if (stopTerrainListening) stopTerrainListening();
             stopTerrainListening = onTerrainChange(() => { void terrainFolderChanged(); });
         }
 
+        // The count under "Map imagery stored in:", worked out as the terrain
+        // folder's is (js/folder_block.js).
         async function updateOfflineSizes() {
             if (!offlineStore.available()) return;
-            // elevation/... holds raw downloads kept by earlier versions. Nothing
-            // reads them any more: they are listed only so they can be cleared.
-            const parts = [
-                ['imagery', 'Imagery', ''],
-                ['elevation/copernicus', 'Old Copernicus downloads', ' (no longer used)'],
-                ['elevation/srtm', 'Old SRTM downloads', ' (no longer used)'],
-            ];
-            const rows = [];
-            for (const [rel, label, note] of parts) {
-                const s = await globalThis.electronAPI.dirSize(offlineStore.path(rel));
-                if (!s?.files) continue;
-                rows.push(`<div>${label}: ${s.files.toLocaleString()} file${s.files > 1 ? 's' : ''}, ${formatBytes(s.bytes)}${note}` +
-                    `<a href="#" class="mapgen-offline-clear" data-rel="${rel}" data-label="${label}">Clear</a></div>`);
-            }
-            $('#mapgen_offline_sizes').html(rows.length
-                ? '<div class="mapgen-offline-estimate-title">In the offline data folder</div>' + rows.join('')
-                : 'The offline data folder has no imagery yet.');
+            const s = await globalThis.electronAPI.dirSize(offlineStore.path('imagery'));
+            imageryListing = { files: s?.files || 0, bytes: s?.bytes || 0 };
+            const state = folderBlockState('imagery', { isDefault: imageryFolderIsDefault(), ...imageryListing });
+            $('#mapgen_offline_dir_info').text(state.countText);
+            $('#mapgen_offline_dir_default').toggleClass('terrainFolder-off', state.defaultOff);
+            $('#mapgen_offline_dir_clear').toggleClass('terrainFolder-off', state.clearOff);
         }
 
         async function refreshOfflineView() {
@@ -2097,10 +2111,10 @@ TABS.map_generator.initialize = function (callback) {
                 : 'none');
             html += row('Total download:', `up to ${formatBytes(downloadBytes)}`, 'mapgen-offline-estimate-total');
             if (terrainFree !== null && ter.terBytes > 0) {
-                html += row('Free (terrain folder):', formatBytes(terrainFree), terrainTooBig ? 'mapgen-offline-warn' : '');
+                html += row('Free (Terrain files folder):', formatBytes(terrainFree), terrainTooBig ? 'mapgen-offline-warn' : '');
             }
             if (offlineFree !== null && imageryBytes > 0) {
-                html += row('Free (imagery):', formatBytes(offlineFree), imageryTooBig ? 'mapgen-offline-warn' : '');
+                html += row('Free (Map imagery folder):', formatBytes(offlineFree), imageryTooBig ? 'mapgen-offline-warn' : '');
             }
             // plan.seconds covers the terrain files (the plan was made without imagery)
             html += row('Time at 100 Mbit/s:', downloadBytes > 0 || ter.missing.length > 0
@@ -2109,11 +2123,8 @@ TABS.map_generator.initialize = function (callback) {
         }
 
         function offlineLayers() {
-            const ids = [];
-            if ($('#mapgen_offline_sat').is(':checked')) ids.push('esri_satellite');
-            if ($('#mapgen_offline_street').is(':checked')) ids.push('esri_street');
-            if ($('#mapgen_offline_labels').is(':checked')) ids.push('esri_labels');
-            return ids;
+            if (!$('#mapgen_offline_imagery').is(':checked')) return [];
+            return offlineImageryChoice().layers;
         }
 
         // The cells and imagery bounds of the chosen region or the drawn box.
@@ -2167,7 +2178,7 @@ TABS.map_generator.initialize = function (callback) {
                 : (short ? `<span class="mapgen-offline-warn">${formatBytes(free)} — not enough</span>` : formatBytes(free)));
             let html =
                 offlineInfoRow('Region:', esc(area.name)) +
-                offlineInfoRow('Terrain folder:', `<span style="font-size:11px;">${esc(terrainFolderDir())}</span>`) +
+                offlineInfoRow('Terrain files folder:', `<span style="font-size:11px;">${esc(terrainFolderDir())}</span>`) +
                 offlineInfoRow('1° cells:', plan.cells.toLocaleString() + (ter.sea ? ` (${ter.sea.toLocaleString()} all sea, left out)` : '')) +
                 offlineInfoRow('Terrain files:', `${ter.files.toLocaleString()} · ${ter.present.toLocaleString()} already in the folder · ${ter.missing.length.toLocaleString()} to build`) +
                 offlineInfoRow('Terrain on disk:', `${formatBytes(ter.terBytes)} to add (all files: ${formatBytes(ter.totalTerBytes)})`) +
@@ -2177,17 +2188,17 @@ TABS.map_generator.initialize = function (callback) {
                 const names = { esri_satellite: 'satellite', esri_street: 'street', esri_labels: 'labels' };
                 html += offlineInfoRow('Imagery:', `Esri ${plan.imagery.layers.map(id => names[id]).join(' + ')}, zoom 0–${plan.imagery.zMax}`) +
                     offlineInfoRow('Imagery tiles:', `${plan.imagery.files.toLocaleString()} files, about ${formatBytes(imageryBytes)} (tiles already saved are skipped)`) +
-                    offlineInfoRow('Imagery folder:', `<span style="font-size:11px;">${esc(offlineStore.dir())}</span>`);
+                    offlineInfoRow('Map imagery folder:', `<span style="font-size:11px;">${esc(displayPath(offlineStore.dir()))}</span>`);
             } else {
                 html += offlineInfoRow('Imagery:', 'none');
             }
             html += offlineInfoRow('Total download:', `up to ${formatBytes(downloadBytes)}`);
-            if (ter.terBytes > 0) html += offlineInfoRow('Free (terrain folder):', freeText(terrainFree, terrainTooBig));
-            if (plan.imagery) html += offlineInfoRow('Free (imagery):', freeText(freeImagery, imageryTooBig));
+            if (ter.terBytes > 0) html += offlineInfoRow('Free (Terrain files folder):', freeText(terrainFree, terrainTooBig));
+            if (plan.imagery) html += offlineInfoRow('Free (Map imagery folder):', freeText(freeImagery, imageryTooBig));
             html += offlineInfoRow('Time at 100 Mbit/s:', downloadBytes > 0 || ter.missing.length > 0 ? formatDuration(plan.seconds) : '—');
 
             const notes = [];
-            notes.push(esc(COPERNICUS_NOTICE_1) + '. ' + esc(COPERNICUS_NOTICE_2) + '.');
+            notes.push('Elevation data: Copernicus GLO-30. NASA SRTM where Copernicus has none. ' + LICENCE_LINK);
             if (plan.imagery) {
                 notes.push('Esri tiles are saved for your own offline use only; don\'t share or publish them.');
             }
@@ -2378,25 +2389,51 @@ TABS.map_generator.initialize = function (callback) {
         };
 
         $('#mapgen_offline_region').on('change', () => {
-            store.set('mapgen_offline_region', $('#mapgen_offline_region').val());
             setOfflineDefaultZoom();
             updateOfflineEstimate();
         });
 
-        $('#mapgen_offline_zoom, #mapgen_offline_sat, #mapgen_offline_street, #mapgen_offline_labels')
-            .on('change', () => updateOfflineEstimate());
+        $('#mapgen_offline_zoom').on('change', () => updateOfflineEstimate());
 
-        $('#mapgen_offline_change').on('click', async (e) => {
+        $('#mapgen_offline_imagery').on('change', () => {
+            store.set('mapgen_offline_imagery', $('#mapgen_offline_imagery').is(':checked'));
+            syncOfflineImageryChoice();
+        });
+        $('#mapgen_provider, #mapgen_maptype').on('change', () => syncOfflineImageryChoice());
+        syncOfflineImageryChoice();
+
+        // Another imagery folder: the map's tiles come from it from now on.
+        async function offlineDirChanged() {
+            updateOfflineDirLabel();
+            if (currentLayer) currentLayer.redraw();
+            await refreshOfflineView();
+        }
+
+        // The folder's path is the link that chooses another folder.
+        $('#mapgen_offline_dir').on('click', async (e) => {
             e.preventDefault();
+            await globalThis.electronAPI.ensureFolder(offlineStore.dir());
             const result = await globalThis.electronAPI.showOpenDialog({
-                title: 'Select Offline Data Folder',
+                title: 'Select the folder to keep map imagery in',
                 defaultPath: offlineStore.dir(),
                 properties: ['openDirectory', 'createDirectory'],
             });
             if (result.canceled || !result.filePaths?.length) return;
             store.set('mapgen_offline_dir', result.filePaths[0]);
-            updateOfflineDirLabel();
-            await refreshOfflineView();
+            await offlineDirChanged();
+        });
+
+        $('#mapgen_offline_dir_open').on('click', async (e) => {
+            e.preventDefault();
+            await globalThis.electronAPI.ensureFolder(offlineStore.dir());
+            const err = await globalThis.electronAPI.openFolder(offlineStore.dir());
+            if (err) $('#mapgen_status').text('Could not open the imagery folder: ' + err);
+        });
+
+        $('#mapgen_offline_dir_default').on('click', async (e) => {
+            e.preventDefault();
+            store.delete('mapgen_offline_dir');
+            await offlineDirChanged();
         });
 
         $('#mapgen_offline_download').on('click', (e) => {
@@ -2404,14 +2441,14 @@ TABS.map_generator.initialize = function (callback) {
             void showOfflineConfirm();
         });
 
-        $('#mapgen_offline_sizes').on('click', '.mapgen-offline-clear', async (e) => {
+        $('#mapgen_offline_dir_clear').on('click', async (e) => {
             e.preventDefault();
-            const rel = $(e.currentTarget).data('rel');
-            const label = $(e.currentTarget).data('label');
-            if (!await globalThis.electronAPI.confirmDialog(`Delete all ${label} files from the offline folder?\n${offlineStore.path(rel)}`)) return;
-            const err = await globalThis.electronAPI.rm(offlineStore.path(rel));
+            const dir = offlineStore.path('imagery');
+            if (!imageryListing || imageryListing.files === 0) return;
+            if (!await globalThis.electronAPI.confirmDialog(folderClearQuestion('imagery', { ...imageryListing, dir: displayPath(dir) }))) return;
+            const err = await globalThis.electronAPI.rm(dir);
             if (err) $('#mapgen_status').text('Could not clear: ' + err);
-            if (rel === 'imagery') browseCache.reset();
+            browseCache.reset();
             await refreshOfflineView();
         });
 
@@ -2448,7 +2485,7 @@ TABS.map_generator.initialize = function (callback) {
                 <div class="mapgen-info-row"><span>Files:</span><span style="font-size:10px;">${fileList.join(', ')}</span></div>
             `;
             if (useFolder) {
-                infoHtml += `<div class="mapgen-info-row"><span>Terrain Folder:</span><span style="font-size:11px;">${esc(terrainFolderDir())}</span></div>`;
+                infoHtml += `<div class="mapgen-info-row"><span>Terrain files folder:</span><span style="font-size:11px;">${esc(terrainFolderDir())}</span></div>`;
             }
             if (hasSD) {
                 infoHtml += `<div class="mapgen-info-row"><span>SD Path:</span><span style="font-size:11px;">${esc(sdPath)}</span></div>`;
@@ -2456,8 +2493,7 @@ TABS.map_generator.initialize = function (callback) {
             } else {
                 infoHtml += `<div style="margin:6px 0; font-size:11px; color:#888;">⚠️ Delete FREESPAC.E from the SD card before copying. INAV will recreate it on next boot.</div>`;
             }
-            infoHtml += `<div style="font-size:12px; color:#888; line-height:1.5;">Source: Copernicus GLO-30 (WorldDEM-30), 30m; NASA SRTM where Copernicus has no data<br>` +
-                `<span style="font-size:9px; color:#777;">${esc(COPERNICUS_NOTICE_1)}. ${esc(COPERNICUS_NOTICE_2)}.</span></div>`;
+            infoHtml += `<div style="font-size:12px; color:#888; line-height:1.5;">Elevation data: Copernicus GLO-30. NASA SRTM where Copernicus has none. ${LICENCE_LINK}</div>`;
 
             $('#mapgen_sync_info').html(infoHtml);
             $('#mapgen_modal_header').text('INAV Terrain Generator');
