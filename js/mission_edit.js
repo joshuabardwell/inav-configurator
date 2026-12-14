@@ -15,6 +15,7 @@
 
 import MWNP from './mwnp.js';
 import { altitudeOnDatumCm } from './mission_datum.js';
+import { clearAglMark } from './mission_terrain.js';
 
 export function isBitSet(bits, testBit) {
     return (bits & (1 << testBit)) != 0;
@@ -26,6 +27,12 @@ export function setBit(bits, bit, value) {
 
 function isSeaLevel(p3) {
     return isBitSet(p3, MWNP.P3.ALT_TYPE);
+}
+
+/* The AGL mark (mission_terrain.js) only holds on sea level: a p3 that is relative to
+   home loses it. */
+function keepAglMarkOnSeaLevel(p3) {
+    return isSeaLevel(p3) ? p3 : clearAglMark(p3);
 }
 
 function homeUnknown(homeElevationM) {
@@ -246,7 +253,8 @@ export function pointParameterFromText(action, key, text, storedValue, toFirmwar
    nothing moves. Otherwise the altitude is recomputed on the new datum (toAbsolute)
    from the clearance on screen (clearanceCm, the default altitude when that is not
    a number), the waypoint's ground and home's (see altitudeOnDatumCm). Without the
-   waypoint's ground the switch is refused and nothing changes. */
+   waypoint's ground the switch is refused and nothing changes. A switch to home
+   drops the AGL mark (the p3 returned is then 0 to 32767). */
 export function switchDatum({ p3, currentP3, toAbsolute, elevationAtWP, elevationAtHome, clearanceCm, defaultAltCm }) {
     if (p3 == currentP3) return { moved: false };
     if (!isKnownNumber(elevationAtWP)) return { refusal: 'missionApplyNoElevation' };
@@ -254,7 +262,7 @@ export function switchDatum({ p3, currentP3, toAbsolute, elevationAtWP, elevatio
     const clearance = isNaN(clearanceCm) ? defaultAltCm : clearanceCm;
     return {
         moved: true,
-        p3,
+        p3: keepAglMarkOnSeaLevel(p3),
         altCm: altitudeOnDatumCm(toAbsolute, clearance, elevationAtWP, elevationAtHome)
     };
 }
@@ -393,7 +401,8 @@ export function endsBelowGround(wp, index, plan) {
 /* Writes the mission defaults into one waypoint (index: its place in plan.terrainCm).
    plan: { switchMoved, toAbsolute, homeCm, terrainCm, applyAlt, speedChanged }.
    defaults: { alt (cm above the ground), speed (cm/s) }.
-   - A moved datum switch converts the waypoint by the home elevation.
+   - A moved datum switch converts the waypoint by the home elevation; a switch to
+     home drops the AGL mark.
    - The default altitude is written to every type but SET_POI, over the waypoint's
      own terrain when it is on sea level.
    - The speed goes to the types that carry one.
@@ -404,7 +413,7 @@ export function writeDefaults(wp, index, plan, defaults) {
     if (plan.switchMoved && isSeaLevel(wp.getP3()) != plan.toAbsolute) {
         // Waypoint relative altitude is measured from home, never local terrain.
         const conversionCm = plan.homeCm;
-        wp.setP3(setBit(wp.getP3(), MWNP.P3.ALT_TYPE, plan.toAbsolute));
+        wp.setP3(keepAglMarkOnSeaLevel(setBit(wp.getP3(), MWNP.P3.ALT_TYPE, plan.toAbsolute)));
         wp.setAlt(Math.round(wp.getAlt() + (plan.toAbsolute ? conversionCm : -conversionCm)));
         datumMoved = true;
     }

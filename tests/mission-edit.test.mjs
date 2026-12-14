@@ -11,6 +11,7 @@ import {
     writeSpeed, defaultsPlan, defaultsGroundsWanted, defaultsAltitudeNeedsTerrain, defaultsTerrainM, takeDefaultsTerrain,
     defaultsGotGrounds, defaultsWithoutGrounds
 } from '../js/mission_edit.js';
+import { hasAglMark } from '../js/mission_terrain.js';
 
 /* The JUMP, POI and delete rules run against the real WaypointCollection. Its imports
    are written for Vite ('./mwnp', 'ol/sphere'); Node refuses a specifier without an
@@ -58,6 +59,23 @@ describe('isBitSet and setBit', () => {
                 assert.equal(isBitSet(bits, bit), oldIsBitSet(bits, bit));
                 assert.equal(setBit(bits, bit, true), oldSetBit(bits, bit, true));
                 assert.equal(setBit(bits, bit, false), oldSetBit(bits, bit, false));
+            }
+        }
+    });
+
+    test('the user action bits keep the AGL mark, in the form they were given', () => {
+        // Sea level and user action 2, with the mark: signed (the wire) and unsigned.
+        for (const [form, p3] of [['signed', 0b101 - 0x8000], ['unsigned', 0b101 + 0x8000]]) {
+            const shift = p3 - 0b101;
+            for (const bit of [MWNP.P3.USER_ACTION_1, MWNP.P3.USER_ACTION_2, MWNP.P3.USER_ACTION_3, MWNP.P3.USER_ACTION_4]) {
+                const on = setBit(p3, bit, true);
+                const off = setBit(p3, bit, false);
+                assert.equal(on, setBit(0b101, bit, true) + shift, `${form}, on ${bit}`);
+                assert.equal(off, setBit(0b101, bit, false) + shift, `${form}, off ${bit}`);
+                assert.equal(hasAglMark(on) && hasAglMark(off), true, `${form}, ${bit}`);
+                assert.equal(isBitSet(on, bit), true);
+                assert.equal(isBitSet(off, bit), false);
+                assert.equal(isBitSet(on, MWNP.P3.AGL_ASSIGNED), true);
             }
         }
     });
@@ -416,6 +434,29 @@ describe('switchDatum', () => {
             }
         }
     });
+
+    // Sea level, user action 1 and a Floor leg's bit (13), with the AGL mark.
+    const LOW = 0b11 | (1 << 13);
+    const markedForms = [['signed', LOW - 0x8000], ['unsigned', LOW + 0x8000]];
+
+    test('a switch to home drops the AGL mark and keeps every other bit', () => {
+        for (const [form, currentP3] of markedForms) {
+            const p3 = setBit(currentP3, MWNP.P3.ALT_TYPE, false);     // as the tab builds it
+            const moved = switchDatum({ ...request, p3, currentP3, toAbsolute: false });
+            assert.equal(moved.moved, true, form);
+            assert.equal(moved.p3, LOW & ~1, form);
+            assert.equal(hasAglMark(moved.p3), false, form);
+        }
+    });
+
+    test('a refused or unmoved switch changes nothing, marked or not', () => {
+        for (const [form, currentP3] of markedForms) {
+            assert.deepEqual(switchDatum({ ...request, p3: currentP3, currentP3 }), { moved: false }, form);
+            const p3 = setBit(currentP3, MWNP.P3.ALT_TYPE, false);
+            assert.deepEqual(switchDatum({ ...request, p3, currentP3, toAbsolute: false, elevationAtWP: 'N/A' }),
+                { refusal: 'missionApplyNoElevation' }, form);
+        }
+    });
 });
 
 describe('optionRowDefaults', () => {
@@ -593,6 +634,32 @@ describe('writing the mission defaults', () => {
         assert.equal(endsBelowGround(waypoint(WAYPOINT, { alt: -1 }), 0, plan({ homeCm: 20000 })), true);
         assert.equal(endsBelowGround(waypoint(SET_POI, { alt: -1 }), 0, plan({ homeCm: 20000 })), false);
         assert.equal(writeDefaults(waypoint(WAYPOINT, { alt: -1 }), 0, plan({ homeCm: 0 }), defaults).belowGround, true);
+    });
+
+    // Sea level, user action 4 and a Follow leg's bit (14), with the AGL mark.
+    const LOW = 0b10001 | (1 << 14);
+    const markedForms = [['signed', LOW - 0x8000], ['unsigned', LOW + 0x8000]];
+
+    test('a switch moved to home drops the AGL mark and keeps every other bit', () => {
+        for (const [form, p3] of markedForms) {
+            const wp = waypoint(WAYPOINT, { alt: 25000, p3 });
+            const written = writeDefaults(wp, 0, plan({ switchMoved: true, toAbsolute: false, homeCm: 20000 }), defaults);
+            assert.equal(written.datumMoved, true, form);
+            assert.deepEqual([wp.getP3(), wp.getAlt()], [LOW & ~1, 5000], form);
+            assert.equal(hasAglMark(wp.getP3()), false, form);
+        }
+    });
+
+    test('the speed alone, or a switch the waypoint is already on, keeps the AGL mark', () => {
+        for (const [form, p3] of markedForms) {
+            const speedOnly = waypoint(WAYPOINT, { alt: 25000, p3 });
+            writeDefaults(speedOnly, 0, plan({ speedChanged: true }), defaults);
+            assert.deepEqual([speedOnly.getP3(), speedOnly.getP1()], [p3, 300], form);
+            const already = waypoint(WAYPOINT, { alt: 25000, p3 });
+            const written = writeDefaults(already, 0, plan({ switchMoved: true, toAbsolute: true, homeCm: 20000 }), defaults);
+            assert.equal(written.datumMoved, false, form);
+            assert.deepEqual([already.getP3(), already.getAlt()], [p3, 25000], form);
+        }
     });
 });
 

@@ -20,6 +20,7 @@ MWNP.P3 = {
     USER_ACTION_2:  2,  // WP Action 2
     USER_ACTION_3:  3,  // WP Action 3
     USER_ACTION_4:  4,  // WP Action 4
+    AGL_ASSIGNED:   15, // Planner's mark (fork, unused by firmware): altitude (AMSL) was set as ground + AGL. WAYPOINT / POSHOLD_TIME only.
 }
 
 MWNP.WPTYPE.REV = swap(MWNP.WPTYPE);

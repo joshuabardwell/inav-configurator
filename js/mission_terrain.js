@@ -15,11 +15,22 @@ import { altitudeAlongLeg, distanceBetween } from './mission_sim.js';
 //
 // Stock INAV uses P3 bits 0-4 (altitude reference, user actions) and ignores
 // the rest. This fork keeps its options at the top of the field so that bit 5,
-// the next one upstream would use, stays free, and leaves bit 15 clear so the
-// number never goes negative:
+// the next one upstream would use, stays free:
 //   bits 6-12   minimum height above ground for the leg flown toward this
 //               waypoint, in whole metres; 0 = use the global terrain_nav_min_agl
 //   bits 13-14  terrain mode for that leg: 0 off, 1 floor, 2 follow (3 reads as off)
+//   bit 15      the AGL mark (MWNP.P3.AGL_ASSIGNED): the planner set this waypoint's
+//               altitude as its ground + a height above ground, on the sea-level
+//               datum. Only a WAYPOINT or POSHOLD_TIME on sea level carries it. No
+//               firmware reads it; it rides to the flight controller and back, and
+//               in the .mission file, so a planner can tell such a waypoint apart.
+//               The PC planner never sets it, and only keeps or drops it.
+//
+// P3 is a signed 16-bit number on the wire and in the .mission file, so with bit 15
+// set it is negative. A p3 may arrive in either form (-32768 or 32768 for bit 15
+// alone): read bits with a mask, never with a sign or range test. The helpers below
+// that only touch bits 6-14 keep the form they were given; withAglMark gives the
+// signed form whenever bit 15 is set.
 
 export const TerrainMode = Object.freeze({ OFF: 0, FLOOR: 1, FOLLOW: 2 });
 
@@ -73,6 +84,36 @@ export function withLegMin(p3, metres) {
 /* Removes every terrain option, leaving the stock bits as they are. */
 export function clearTerrainBits(p3) {
     return Number(p3) & ~P3_TERRAIN_MASK;
+}
+
+// ─── The AGL mark in P3 (bit 15) ──────────────────────────────────────────────
+
+export const P3_AGL_MARK = 1 << MWNP.P3.AGL_ASSIGNED;
+
+/* The types that may carry the AGL mark: the waypoints the aircraft flies to and
+   that have an altitude of their own. */
+export function supportsAglMark(action) {
+    const type = Number(action);
+    return type === MWNP.WPTYPE.WAYPOINT || type === MWNP.WPTYPE.POSHOLD_TIME;
+}
+
+/* Whether p3 carries the AGL mark, in either form (signed or unsigned 16-bit). */
+export function hasAglMark(p3) {
+    return (Number(p3) & P3_AGL_MARK) !== 0;
+}
+
+/* p3 with the AGL mark set (marked true) or cleared, bits 0-14 unchanged. Set, it is
+   the signed 16-bit value the wire and the .mission file hold (negative); cleared, a
+   number from 0 to 32767. Whether the mark may be set (the type, the datum) is the
+   caller's rule. */
+export function withAglMark(p3, marked) {
+    const low = Number(p3) & 0x7FFF;
+    return marked ? low - 0x8000 : low;
+}
+
+/* p3 without the AGL mark: a number from 0 to 32767, bits 0-14 unchanged. */
+export function clearAglMark(p3) {
+    return withAglMark(p3, false);
 }
 
 // ─── Sampling a route ─────────────────────────────────────────────────────────

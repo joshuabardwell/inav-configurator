@@ -217,6 +217,21 @@ describe('the writer', () => {
             'parameter1="1" parameter2="2" parameter3="3" flag="165"/>'), xml);
     });
 
+    test('a p3 with the AGL mark (bit 15) is read and written back unchanged, in either form', async () => {
+        // -32768: the mark alone; -12345: the mark beside other bits; 32768 and 53191 the
+        // same bits unsigned, as another tool might write them; 0x7FFF every bit but the mark.
+        const values = [-32768, -12345, -1, 32768, 53191, 0x7FFF];
+        const items = values.map((p3, i) => ({ number: i + 1, action: i % 2 ? MWNP.WPTYPE.POSHOLD_TIME : MWNP.WPTYPE.WAYPOINT,
+            lat: 473700000, lon: 85400000, alt: 10000, p1: 0, p2: 0, p3, flag: i === values.length - 1 ? 0xA5 : 0 }));
+        const xml = missionToXml({ ...base, center: { lon: 0, lat: 0, zoom: 1 }, items });
+        for (const p3 of values) assert.ok(xml.includes(`parameter3="${p3}"`), String(p3));
+        const read = await readMissionFile(xml);
+        assert.deepEqual(read.items.map(item => item.p3), values);
+        const again = missionToXml({ ...base, center: { lon: 0, lat: 0, zoom: 1 },
+            items: read.items.map(({ missionIdx, ...item }) => item) });
+        assert.equal(again, xml, 'a second round trip gives the same text');
+    });
+
     test('an empty mission', () => {
         assert.equal(missionToXml({ ...base, center: { lon: 0, lat: 0, zoom: 16 }, items: [] }),
             '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<mission>\n\t<version value="2.3-pre8"/>\n' +

@@ -29,7 +29,12 @@ import {
     terrainModeOfP3,
     turnExtraRiseM,
     withLegMin,
-    withTerrainMode
+    withTerrainMode,
+    P3_AGL_MARK,
+    clearAglMark,
+    hasAglMark,
+    supportsAglMark,
+    withAglMark
 } from '../js/mission_terrain.js';
 
 const WP = MWNP.WPTYPE.WAYPOINT;
@@ -64,7 +69,7 @@ describe('terrain options in P3', () => {
         const p3 = p3With(TerrainMode.FOLLOW, 85, stock);
         assert.equal(p3 & 0b11111, stock);
         assert.equal(p3 & (1 << 5), 0, 'bit 5 stays free for upstream');
-        assert.equal(p3 & (1 << 15), 0, 'bit 15 stays clear so the number is never negative');
+        assert.equal(p3 & (1 << 15), 0, 'the terrain options never set bit 15 (the AGL mark)');
         assert.ok(p3 > 0 && p3 < 32768);
         assert.equal(terrainModeOfP3(WP, p3), TerrainMode.FOLLOW);
         assert.equal(legMinOverrideM(WP, p3), 85);
@@ -99,6 +104,87 @@ describe('terrain options in P3', () => {
         }
         // JUMP keeps its repeat counter in P3: 100 repeats left must not read as a terrain mode.
         assert.equal(terrainModeOfP3(MWNP.WPTYPE.JUMP, 0x6000), TerrainMode.OFF);
+    });
+});
+
+describe('the AGL mark in P3 (bit 15)', () => {
+    // Bits 0-14 to try under the mark: none, sea level, every stock bit, the terrain
+    // options beside the stock bits, and all fifteen.
+    const LOWS = [0, 1, 0b11111, p3With(TerrainMode.FOLLOW, 80, 0b10101), 0x7FFF];
+    // The same bits with the mark, as the wire and the file hold it (signed) and as
+    // another tool might hand it over (unsigned).
+    const marked = (low) => [['signed', low - 0x8000], ['unsigned', low + 0x8000]];
+
+    test('is bit 15 of P3', () => {
+        assert.equal(MWNP.P3.AGL_ASSIGNED, 15);
+        assert.equal(P3_AGL_MARK, 0x8000);
+        assert.equal(P3_TERRAIN_MASK & P3_AGL_MARK, 0, 'outside the terrain options');
+    });
+
+    test('only a WAYPOINT or a POSHOLD_TIME may carry it', () => {
+        assert.equal(supportsAglMark(MWNP.WPTYPE.WAYPOINT), true);
+        assert.equal(supportsAglMark(MWNP.WPTYPE.POSHOLD_TIME), true);
+        for (const action of [MWNP.WPTYPE.POSHOLD_UNLIM, MWNP.WPTYPE.RTH, MWNP.WPTYPE.SET_POI, MWNP.WPTYPE.JUMP,
+            MWNP.WPTYPE.SET_HEAD, MWNP.WPTYPE.LAND, 0]) {
+            assert.equal(supportsAglMark(action), false, String(action));
+        }
+    });
+
+    test('hasAglMark answers the same for the signed and the unsigned form', () => {
+        for (const low of LOWS) {
+            assert.equal(hasAglMark(low), false, String(low));
+            for (const [form, p3] of marked(low)) {
+                assert.equal(hasAglMark(p3), true, `${form} ${p3}`);
+            }
+        }
+        assert.equal(hasAglMark(-32768), true);
+        assert.equal(hasAglMark(32768), true);
+        assert.equal(hasAglMark(-1), true);
+        assert.equal(hasAglMark(65535), true);
+        assert.equal(hasAglMark('-32768'), true, 'a number read from text');
+    });
+
+    test('withAglMark sets it in the signed form and leaves bits 0-14 alone', () => {
+        for (const low of LOWS) {
+            for (const [form, p3] of [['clear', low], ...marked(low)]) {
+                const set = withAglMark(p3, true);
+                assert.equal(set, low - 0x8000, `${form} ${p3}`);
+                assert.ok(set < 0 && set >= -32768, 'a signed 16-bit value');
+                assert.equal(set & 0x7FFF, low);
+                assert.equal(hasAglMark(set), true);
+            }
+        }
+    });
+
+    test('withAglMark(p3, false) and clearAglMark clear it to a number from 0 to 32767', () => {
+        for (const low of LOWS) {
+            for (const [form, p3] of [['clear', low], ...marked(low)]) {
+                assert.equal(withAglMark(p3, false), low, `${form} ${p3}`);
+                assert.equal(clearAglMark(p3), low, `${form} ${p3}`);
+                assert.equal(hasAglMark(clearAglMark(p3)), false);
+            }
+        }
+    });
+
+    test('the terrain options keep it, in the form they were given, and read the same under it', () => {
+        for (const low of LOWS) {
+            for (const [form, p3] of marked(low)) {
+                const shift = p3 - low;     // -0x8000 signed, +0x8000 unsigned
+                const cases = [
+                    ['withTerrainMode', withTerrainMode(p3, TerrainMode.FLOOR), withTerrainMode(low, TerrainMode.FLOOR)],
+                    ['withTerrainMode off', withTerrainMode(p3, TerrainMode.OFF), withTerrainMode(low, TerrainMode.OFF)],
+                    ['withLegMin', withLegMin(p3, 95), withLegMin(low, 95)],
+                    ['withLegMin global', withLegMin(p3, null), withLegMin(low, null)],
+                    ['clearTerrainBits', clearTerrainBits(p3), clearTerrainBits(low)],
+                ];
+                for (const [name, got, unmarked] of cases) {
+                    assert.equal(got, unmarked + shift, `${name}, ${form} ${p3}`);
+                    assert.equal(hasAglMark(got), true, `${name}, ${form} ${p3}`);
+                }
+                assert.equal(terrainModeOfP3(WP, p3), terrainModeOfP3(WP, low), `${form} ${p3}`);
+                assert.equal(legMinOverrideM(WP, p3), legMinOverrideM(WP, low), `${form} ${p3}`);
+            }
+        }
     });
 });
 

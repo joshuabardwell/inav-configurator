@@ -11,17 +11,20 @@
 
 import MWNP from './mwnp.js';
 import {
-    MIN_AGL_HIGHEST_M, MIN_AGL_LOWEST_M, P3_TERRAIN_MASK, TerrainMode, clearTerrainBits,
-    supportsTerrainOptions, terrainModeOfP3, withTerrainMode
+    MIN_AGL_HIGHEST_M, MIN_AGL_LOWEST_M, P3_TERRAIN_MASK, TerrainMode, clearAglMark, clearTerrainBits,
+    supportsAglMark, supportsTerrainOptions, terrainModeOfP3, withTerrainMode
 } from './mission_terrain.js';
 import { altitudeAlongLeg, distanceBetween } from './mission_sim.js';
 
 const SEA_LEVEL_BIT = 1 << MWNP.P3.ALT_TYPE;
 
-/* A waypoint's p3 after its type changed to action: the terrain options only mean
-   something on a waypoint the aircraft flies to, so other types lose them. */
+/* A waypoint's p3 after its type changed to action: the terrain options and the AGL
+   mark only mean something on a WAYPOINT or POSHOLD_TIME, so other types lose them
+   (a number from 0 to 32767) and those two keep p3 as it is. */
 export function p3AfterTypeChange(action, p3) {
-    return supportsTerrainOptions(action) ? p3 : clearTerrainBits(p3);
+    let result = supportsTerrainOptions(action) ? p3 : clearTerrainBits(p3);
+    if (!supportsAglMark(action)) result = clearAglMark(result);
+    return result;
 }
 
 /* A minimum height above ground (metres) the planner and terrain_nav_min_agl accept. */
@@ -107,6 +110,8 @@ function followHeightCm(to, point, homeCm) {
    - Follow: the far end's held height over the point's own ground.
    - Follow the point may not have (followAllowed false: see terrainModeRefusal) becomes
      Floor with the same minimum, and followAsFloor says so for the caller to show.
+   Only bits 6-14 are copied: the point keeps its own datum, user actions and AGL mark,
+   and never takes the far end's.
    A stock leg, or a far end of a type without terrain options, leaves the point as it
    came. Where an altitude cannot be worked out (no start of the leg, a ground or home
    not known) the point keeps the altitude it came with.

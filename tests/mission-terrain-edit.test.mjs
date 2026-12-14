@@ -3,7 +3,8 @@ import { describe, test } from 'node:test';
 
 import MWNP from '../js/mwnp.js';
 import {
-    MIN_AGL_HIGHEST_M, MIN_AGL_LOWEST_M, TerrainMode, legMinOverrideM, terrainModeOfP3, withLegMin, withTerrainMode
+    MIN_AGL_HIGHEST_M, MIN_AGL_LOWEST_M, TerrainMode, hasAglMark, legMinOverrideM, terrainModeOfP3, withLegMin,
+    withTerrainMode
 } from '../js/mission_terrain.js';
 import {
     insertedTerrainFields, minAglInRange, p3AfterTypeChange, terrainModeRefusal
@@ -21,6 +22,27 @@ describe('p3AfterTypeChange', () => {
     test('any other type loses them and keeps the stock bits, as the tab did inline', () => {
         for (const action of [MWNP.WPTYPE.POSHOLD_UNLIM, MWNP.WPTYPE.RTH, MWNP.WPTYPE.SET_POI, MWNP.WPTYPE.LAND]) {
             assert.equal(p3AfterTypeChange(action, p3), 0b101, String(action));
+        }
+    });
+
+    // The same p3 with the AGL mark, signed (as the wire holds it) and unsigned.
+    const markedForms = [['signed', p3 - 0x8000], ['unsigned', p3 + 0x8000]];
+
+    test('between WAYPOINT and POSHOLD_TIME the AGL mark stays, p3 unchanged', () => {
+        for (const [form, value] of markedForms) {
+            assert.equal(p3AfterTypeChange(MWNP.WPTYPE.WAYPOINT, value), value, form);
+            assert.equal(p3AfterTypeChange(MWNP.WPTYPE.POSHOLD_TIME, value), value, form);
+        }
+    });
+
+    test('any type that cannot carry the AGL mark drops it with the terrain options', () => {
+        for (const [form, value] of markedForms) {
+            for (const action of [MWNP.WPTYPE.POSHOLD_UNLIM, MWNP.WPTYPE.RTH, MWNP.WPTYPE.SET_POI, MWNP.WPTYPE.JUMP,
+                MWNP.WPTYPE.SET_HEAD, MWNP.WPTYPE.LAND]) {
+                const after = p3AfterTypeChange(action, value);
+                assert.equal(after, 0b101, `${form}, ${action}`);
+                assert.equal(hasAglMark(after), false);
+            }
         }
     });
 });
@@ -186,5 +208,45 @@ describe('insertedTerrainFields', () => {
         assert.deepEqual(insertedTerrainFields({ point, from,
             to: { ...B, action: MWNP.WPTYPE.LAND, p3: floor120(SEA), altCm: 200000, groundCm: 160000 } }), expected);
         assert.deepEqual(insertedTerrainFields({ point, from, to: null }), expected);
+    });
+
+    // SEA with the AGL mark, signed and unsigned.
+    const markedSea = [['signed', SEA - 0x8000], ['unsigned', SEA + 0x8000]];
+
+    test('the point keeps its own AGL mark on a terrain leg, in the form it came', () => {
+        for (const [form, ownP3] of markedSea) {
+            const r = insertedTerrainFields({
+                point: { ...N, p3: ownP3, altCm: 145000, groundCm: 140000 },
+                to: { ...B, action: W, p3: floor120(SEA), altCm: 200000, groundCm: 160000 },
+                from: { ...A, p3: SEA, altCm: 100000 },
+            });
+            assert.equal(hasAglMark(r.p3), true, form);
+            assert.equal(r.p3, floor120(SEA) + (ownP3 - SEA), `${form}: the leg's options under the point's own mark`);
+            assert.equal(legMinOverrideM(W, r.p3), 120, form);
+            assert.equal(terrainModeOfP3(W, r.p3), TerrainMode.FLOOR, form);
+        }
+    });
+
+    test('the far end\'s AGL mark is never copied', () => {
+        for (const [form, markedEnd] of markedSea) {
+            const r = insertedTerrainFields({
+                point: { ...N, p3: SEA, altCm: 145000, groundCm: 140000 },
+                to: { ...B, action: W, p3: floor120(markedEnd), altCm: 200000, groundCm: 160000 },
+                from: { ...A, p3: SEA, altCm: 100000 },
+            });
+            assert.equal(hasAglMark(r.p3), false, form);
+            assert.equal(r.p3, floor120(SEA), form);
+        }
+    });
+
+    test('a stock leg leaves a marked point\'s p3 exactly as it came', () => {
+        for (const [form, ownP3] of markedSea) {
+            const r = insertedTerrainFields({
+                point: { ...N, p3: ownP3, altCm: 145000, groundCm: 140000 },
+                to: { ...B, action: W, p3: SEA - 0x8000, altCm: 200000, groundCm: 160000 },
+                from: { ...A, p3: SEA, altCm: 100000 },
+            });
+            assert.equal(r.p3, ownP3, form);
+        }
     });
 });
