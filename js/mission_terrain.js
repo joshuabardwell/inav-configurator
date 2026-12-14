@@ -77,16 +77,35 @@ export function clearTerrainBits(p3) {
 
 // ─── Sampling a route ─────────────────────────────────────────────────────────
 
+/*
+ * A leg across the antimeridian goes the short way, as the firmware flies it and
+ * as distanceBetween measures it; the longitudes returned stay in -180..180.
+ * A leg that does not cross uses the plain expression, so its samples are unchanged.
+ */
 function interpolate(from, to, t) {
+    let dLon = to.lon - from.lon;
+    if (dLon > 180) dLon -= 360;
+    else if (dLon < -180) dLon += 360;
+    let lon;
+    if (dLon === to.lon - from.lon) {
+        lon = from.lon + (to.lon - from.lon) * t;
+    } else if (t === 1) {
+        lon = to.lon;
+    } else {
+        lon = from.lon + dLon * t;
+        if (lon > 180) lon -= 360;
+        else if (lon < -180) lon += 360;
+    }
     return {
         lat: from.lat + (to.lat - from.lat) * t,
-        lon: from.lon + (to.lon - from.lon) * t
+        lon
     };
 }
 
 /*
  * `count` + 1 points spaced evenly by distance along a path of [{ lat, lon }],
  * first and last included. Each has distM, its distance from the start.
+ * A leg takes the short way across the antimeridian.
  */
 export function samplePathEvenly(points, count) {
     const path = points.filter(point => Number.isFinite(point.lat) && Number.isFinite(point.lon));
@@ -118,6 +137,7 @@ export function samplePathEvenly(points, count) {
  * runs from route[i - 1] to route[i]. Each leg is cut into equal steps no longer
  * than spacingM, and its last sample is exactly the waypoint. When the whole
  * route would need more than maxSamples, the spacing is widened to fit.
+ * A leg takes the short way across the antimeridian.
  *
  * Returns { samples, legs, spacingM, totalM }:
  *   samples[k] = { lat, lon, distM, legIndex, remainingM, waypointIndex }

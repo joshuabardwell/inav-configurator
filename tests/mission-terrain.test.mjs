@@ -141,6 +141,47 @@ describe('route sampling', () => {
         assert.ok(samples.length <= 502);
         assert.ok(spacingM > 100);
     });
+
+    const nearAntimeridian = lon => lon >= -180 && lon <= 180 && Math.abs(Math.abs(lon) - 180) <= 0.0101;
+
+    test('a leg across the antimeridian is sampled the short way', () => {
+        const east = { lat: 10.5, lon: 179.99 };
+        const west = { lat: 10.5, lon: -179.99 };
+        for (const route of [[east, west], [west, east]]) {
+            const { samples, totalM } = sampleLegs(route);
+            assert.ok(Math.abs(totalM - distanceBetween(route[0], route[1])) < 1, `totalM ${totalM}`);
+            for (let k = 0; k < samples.length; k++) {
+                assert.ok(nearAntimeridian(samples[k].lon), `sample ${k}: lon ${samples[k].lon}`);
+                if (k > 0) assert.ok(distanceBetween(samples[k - 1], samples[k]) <= 30.01, `step ${k}`);
+                const sign = Math.sign(route[0].lon);
+                if (samples[k].distM < totalM / 2 - 1) assert.equal(Math.sign(samples[k].lon), sign, `sample ${k}`);
+                if (samples[k].distM > totalM / 2 + 1) assert.equal(Math.sign(samples[k].lon), -sign, `sample ${k}`);
+            }
+            const last = samples[samples.length - 1];
+            assert.equal(last.lon, route[1].lon);
+            assert.equal(last.lat, route[1].lat);
+        }
+    });
+
+    test('samplePathEvenly crosses the antimeridian the short way', () => {
+        const samples = samplePathEvenly([{ lat: 10.5, lon: 179.99 }, { lat: 10.5, lon: -179.99 }], 10);
+        assert.equal(samples.length, 11);
+        for (const sample of samples) assert.ok(nearAntimeridian(sample.lon), `lon ${sample.lon}`);
+        const first = distanceBetween(samples[0], samples[1]);
+        for (let i = 1; i < samples.length; i++) {
+            assert.ok(Math.abs(distanceBetween(samples[i - 1], samples[i]) - first) < 1, `step ${i}`);
+        }
+    });
+
+    test('a leg that does not cross is unchanged', () => {
+        for (const [from, to] of [[{ lat: 10, lon: -50 }, { lat: 11, lon: 120 }], [{ lat: 10, lon: 10 }, { lat: 10.01, lon: 10.02 }]]) {
+            const { samples, legs } = sampleLegs([from, to]);
+            const steps = legs[1].lastSample - legs[1].firstSample + 1;
+            for (let j = 1; j <= steps; j++) {
+                assert.equal(samples[j].lon, from.lon + (to.lon - from.lon) * (j / steps), `sample ${j}`);
+            }
+        }
+    });
 });
 
 describe('predicted altitude', () => {
