@@ -35,13 +35,38 @@ describe('p3AfterTypeChange', () => {
         }
     });
 
+    test('a LAND or POSHOLD_UNLIM keeps the AGL mark, in the form it came, and loses the terrain options', () => {
+        for (const [form, value] of markedForms) {
+            const shift = value - p3;     // -0x8000 signed, +0x8000 unsigned
+            for (const action of [MWNP.WPTYPE.POSHOLD_UNLIM, MWNP.WPTYPE.LAND]) {
+                const after = p3AfterTypeChange(action, value);
+                assert.equal(after, 0b101 + shift, `${form}, ${action}`);
+                assert.equal(hasAglMark(after), true, `${form}, ${action}`);
+                assert.equal(terrainModeOfP3(MWNP.WPTYPE.WAYPOINT, after), TerrainMode.OFF, `${form}, ${action}`);
+                assert.equal(legMinOverrideM(MWNP.WPTYPE.WAYPOINT, after), null, `${form}, ${action}`);
+            }
+        }
+    });
+
+    test('a marked LAND or POSHOLD_UNLIM changed back to a WAYPOINT keeps the mark', () => {
+        for (const [form, value] of markedForms) {
+            for (const action of [MWNP.WPTYPE.POSHOLD_UNLIM, MWNP.WPTYPE.LAND]) {
+                const back = p3AfterTypeChange(MWNP.WPTYPE.WAYPOINT, p3AfterTypeChange(action, value));
+                assert.equal(hasAglMark(back), true, `${form}, ${action}`);
+                assert.equal(back & 0x7FFF, 0b101, `${form}, ${action}`);
+            }
+        }
+    });
+
     test('any type that cannot carry the AGL mark drops it with the terrain options', () => {
         for (const [form, value] of markedForms) {
-            for (const action of [MWNP.WPTYPE.POSHOLD_UNLIM, MWNP.WPTYPE.RTH, MWNP.WPTYPE.SET_POI, MWNP.WPTYPE.JUMP,
-                MWNP.WPTYPE.SET_HEAD, MWNP.WPTYPE.LAND]) {
+            for (const action of [MWNP.WPTYPE.RTH, MWNP.WPTYPE.SET_POI, MWNP.WPTYPE.JUMP, MWNP.WPTYPE.SET_HEAD]) {
                 const after = p3AfterTypeChange(action, value);
                 assert.equal(after, 0b101, `${form}, ${action}`);
                 assert.equal(hasAglMark(after), false);
+                // From a marked LAND (no terrain options left) the mark goes the same way.
+                const fromLand = p3AfterTypeChange(action, p3AfterTypeChange(MWNP.WPTYPE.LAND, value));
+                assert.equal(fromLand, 0b101, `${form}, LAND -> ${action}`);
             }
         }
     });

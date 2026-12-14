@@ -21,7 +21,9 @@ import { altitudeAlongLeg, distanceBetween } from './mission_sim.js';
 //   bits 13-14  terrain mode for that leg: 0 off, 1 floor, 2 follow (3 reads as off)
 //   bit 15      the AGL mark (MWNP.P3.AGL_ASSIGNED): the planner set this waypoint's
 //               altitude as its ground + a height above ground, on the sea-level
-//               datum. Only a WAYPOINT or POSHOLD_TIME on sea level carries it. No
+//               datum. Only a type flown to at an altitude of its own (WAYPOINT,
+//               POSHOLD_UNLIM, POSHOLD_TIME, LAND) on sea level carries it; that is a
+//               wider set than the types with terrain options (bits 6-14). No
 //               firmware reads it; it rides to the flight controller and back, and
 //               in the .mission file, so a planner can tell such a waypoint apart.
 //               The PC planner never sets it, and only keeps or drops it.
@@ -90,11 +92,15 @@ export function clearTerrainBits(p3) {
 
 export const P3_AGL_MARK = 1 << MWNP.P3.AGL_ASSIGNED;
 
-/* The types that may carry the AGL mark: the waypoints the aircraft flies to and
-   that have an altitude of their own. */
+/* The types that may carry the AGL mark: every type the aircraft flies to at an
+   altitude of its own (WAYPOINT, POSHOLD_UNLIM, POSHOLD_TIME, LAND). SET_POI, JUMP,
+   SET_HEAD and RTH cannot. This is not the set with terrain options
+   (supportsTerrainOptions): a LAND or POSHOLD_UNLIM carries the mark but no terrain
+   options. */
 export function supportsAglMark(action) {
     const type = Number(action);
-    return type === MWNP.WPTYPE.WAYPOINT || type === MWNP.WPTYPE.POSHOLD_TIME;
+    return type === MWNP.WPTYPE.WAYPOINT || type === MWNP.WPTYPE.POSHOLD_UNLIM
+        || type === MWNP.WPTYPE.POSHOLD_TIME || type === MWNP.WPTYPE.LAND;
 }
 
 /* Whether p3 carries the AGL mark, in either form (signed or unsigned 16-bit). */

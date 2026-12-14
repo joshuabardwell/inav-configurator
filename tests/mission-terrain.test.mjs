@@ -121,12 +121,21 @@ describe('the AGL mark in P3 (bit 15)', () => {
         assert.equal(P3_TERRAIN_MASK & P3_AGL_MARK, 0, 'outside the terrain options');
     });
 
-    test('only a WAYPOINT or a POSHOLD_TIME may carry it', () => {
-        assert.equal(supportsAglMark(MWNP.WPTYPE.WAYPOINT), true);
-        assert.equal(supportsAglMark(MWNP.WPTYPE.POSHOLD_TIME), true);
-        for (const action of [MWNP.WPTYPE.POSHOLD_UNLIM, MWNP.WPTYPE.RTH, MWNP.WPTYPE.SET_POI, MWNP.WPTYPE.JUMP,
-            MWNP.WPTYPE.SET_HEAD, MWNP.WPTYPE.LAND, 0]) {
+    test('every type flown to at an altitude of its own may carry it, and only those', () => {
+        for (const action of [MWNP.WPTYPE.WAYPOINT, MWNP.WPTYPE.POSHOLD_UNLIM, MWNP.WPTYPE.POSHOLD_TIME,
+            MWNP.WPTYPE.LAND]) {
+            assert.equal(supportsAglMark(action), true, String(action));
+            assert.equal(supportsAglMark(String(action)), true, `${action} read from text`);
+        }
+        for (const action of [MWNP.WPTYPE.RTH, MWNP.WPTYPE.SET_POI, MWNP.WPTYPE.JUMP, MWNP.WPTYPE.SET_HEAD, 0]) {
             assert.equal(supportsAglMark(action), false, String(action));
+        }
+    });
+
+    test('is carried by more types than the terrain options are', () => {
+        for (const action of [MWNP.WPTYPE.POSHOLD_UNLIM, MWNP.WPTYPE.LAND]) {
+            assert.equal(supportsAglMark(action), true, String(action));
+            assert.equal(supportsTerrainOptions(action), false, String(action));
         }
     });
 

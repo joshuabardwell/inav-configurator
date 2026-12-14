@@ -18,9 +18,15 @@ import { altitudeAlongLeg, distanceBetween } from './mission_sim.js';
 
 const SEA_LEVEL_BIT = 1 << MWNP.P3.ALT_TYPE;
 
-/* A waypoint's p3 after its type changed to action: the terrain options and the AGL
-   mark only mean something on a WAYPOINT or POSHOLD_TIME, so other types lose them
-   (a number from 0 to 32767) and those two keep p3 as it is. */
+/* A waypoint's p3 after its type changed to action. The two parts follow two different
+   sets of types:
+   - the terrain options (bits 6-14) only mean something on a type with terrain options
+     (supportsTerrainOptions: WAYPOINT, POSHOLD_TIME); any other type loses them;
+   - the AGL mark (bit 15) stays on any type that may carry it (supportsAglMark:
+     WAYPOINT, POSHOLD_UNLIM, POSHOLD_TIME, LAND); any other type loses it, and its p3
+     is then a number from 0 to 32767.
+   So a WAYPOINT with a Floor leg and the mark becomes a LAND with the mark and no
+   terrain options, and an RTH with neither. What is kept keeps the form it came in. */
 export function p3AfterTypeChange(action, p3) {
     let result = supportsTerrainOptions(action) ? p3 : clearTerrainBits(p3);
     if (!supportsAglMark(action)) result = clearAglMark(result);

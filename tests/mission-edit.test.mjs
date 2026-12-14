@@ -650,6 +650,23 @@ describe('writing the mission defaults', () => {
         }
     });
 
+    test('a marked LAND or POSHOLD_UNLIM moved to home drops the mark as a WAYPOINT does', () => {
+        // Sea level and user action 4, with the AGL mark: neither type has terrain options.
+        const low = 0b10001;
+        for (const [form, p3] of [['signed', low - 0x8000], ['unsigned', low + 0x8000]]) {
+            for (const action of [LAND, POSHOLD_UNLIM]) {
+                const wp = waypoint(action, { alt: 25000, p3 });
+                const written = writeDefaults(wp, 0, plan({ switchMoved: true, toAbsolute: false, homeCm: 20000 }), defaults);
+                assert.equal(written.datumMoved, true, `${form}, ${action}`);
+                assert.deepEqual([wp.getP3(), wp.getAlt()], [low & ~1, 5000], `${form}, ${action}`);
+                assert.equal(hasAglMark(wp.getP3()), false, `${form}, ${action}`);
+                const kept = waypoint(action, { alt: 25000, p3 });
+                writeDefaults(kept, 0, plan({ switchMoved: true, toAbsolute: true, homeCm: 20000 }), defaults);
+                assert.equal(kept.getP3(), p3, `${form}, ${action} already on sea level`);
+            }
+        }
+    });
+
     test('the speed alone, or a switch the waypoint is already on, keeps the AGL mark', () => {
         for (const [form, p3] of markedForms) {
             const speedOnly = waypoint(WAYPOINT, { alt: 25000, p3 });
