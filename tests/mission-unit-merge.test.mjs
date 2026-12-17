@@ -5,7 +5,7 @@ import vm from 'node:vm';
 import { parse } from 'acorn';
 import { globalSettings, UnitType } from '../js/globalSettings.js';
 import { fromDisplayUnits, toDisplayUnits, toFieldText } from '../js/unitConversion.js';
-import { parseTypedNumber } from '../js/mission_edit.js';
+import { altitudeFlown, parseTypedNumber } from '../js/mission_edit.js';
 
 const source = readFileSync(new URL('../tabs/mission_control.js', import.meta.url), 'utf8');
 const ast = parse(source, { ecmaVersion: 'latest', sourceType: 'module' });
@@ -21,7 +21,7 @@ function visit(node) {
 visit(ast);
 function setup() {
     const fields = new Map();
-    const context = vm.createContext({ fromDisplayUnits, toDisplayUnits, toFieldText, parseTypedNumber,
+    const context = vm.createContext({ fromDisplayUnits, toDisplayUnits, toFieldText, parseTypedNumber, altitudeFlown,
         MISSION_UNIT_ALT: 'cm', dictOfUnitParameterPoint: { 1: { parameter1: 'cms' } },
         selectedMarker: { getAlt: () => 15240, getP1: () => 500, getP2: () => 7, getP3: () => 0, getAction: () => 1 },
         MWNP: { WPTYPE: { LAND: 8 }, P3: { ALT_TYPE: 1 } },
@@ -63,6 +63,14 @@ test('the waypoint selector keeps metres without a unit system', () => {
     globalSettings.unitType = UnitType.none;
     const { context } = setup();
     assert.match(context.wpListLabel({ getLayerNumber: () => 0, getAction: () => 1, getAlt: () => 15240 }), /152.4 m$/);
+});
+
+test('the waypoint selector shows no altitude for a SET_POI, in any unit system', () => {
+    for (const units of [UnitType.none, UnitType.metric, UnitType.imperial]) {
+        globalSettings.unitType = units;
+        const { context } = setup();
+        assert.equal(context.wpListLabel({ getLayerNumber: () => 2, getAction: () => 5, getAlt: () => 15240 }), '3 · POI');
+    }
 });
 
 for (const units of [UnitType.none, UnitType.metric, UnitType.imperial]) {

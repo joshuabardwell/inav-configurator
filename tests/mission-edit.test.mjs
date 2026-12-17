@@ -4,7 +4,7 @@ import { describe, test } from 'node:test';
 
 import MWNP from '../js/mwnp.js';
 import {
-    altitudeAfterMoveCm, altitudeFromClearanceCm, canAddRecord, carriesSpeed, checkLatLon, deleteCheck,
+    altitudeAfterMoveCm, altitudeFlown, altitudeFromClearanceCm, canAddRecord, carriesSpeed, checkLatLon, deleteCheck,
     dropWithAttached, endsBelowGround, groundClearanceM, isBitSet, keepAboveGround, newWaypointFields,
     optionP1FromField, optionP2FromField, optionRowDefaults, parametersAfterTypeChange, parseTypedNumber,
     pointParameterFromText, pointParameterLabels, setBit, shownParameters, switchDatum, usesSeaLevel, writeDefaults,
@@ -353,6 +353,26 @@ describe('pointParameterLabels and shownParameters', () => {
     test('the table cannot be changed by a caller', () => {
         assert.ok(Object.isFrozen(pointParameterLabels));
         assert.ok(Object.values(pointParameterLabels).every(Object.isFrozen));
+    });
+});
+
+describe('altitudeFlown', () => {
+    test('the types flown to an altitude of their own: WAYPOINT, POSHOLD_UNLIM, POSHOLD_TIME, LAND', () => {
+        for (const action of [WAYPOINT, POSHOLD_UNLIM, POSHOLD_TIME, LAND]) {
+            assert.equal(altitudeFlown(action), true, String(action));
+            assert.equal(altitudeFlown(String(action)), true, 'as a string: ' + action);
+        }
+    });
+
+    test('a SET_POI is not: the firmware takes only the bearing to it', () => {
+        assert.equal(altitudeFlown(SET_POI), false);
+        assert.equal(altitudeFlown('5'), false);
+    });
+
+    test('option rows and unknown actions are not', () => {
+        for (const action of [JUMP, SET_HEAD, RTH, 0, 9, undefined, null]) {
+            assert.equal(altitudeFlown(action), false, String(action));
+        }
     });
 });
 

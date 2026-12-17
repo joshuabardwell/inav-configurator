@@ -5,7 +5,7 @@ import vm from 'node:vm';
 import {parse} from 'acorn';
 import {toDisplayUnits, toFieldText} from '../js/unitConversion.js';
 import {globalSettings as displaySettings, UnitType} from '../js/globalSettings.js';
-import {altitudeAfterMoveCm, carriesSpeed, defaultsAltitudeNeedsTerrain, defaultsGotGrounds, defaultsGroundsWanted,
+import {altitudeAfterMoveCm, altitudeFlown, carriesSpeed, defaultsAltitudeNeedsTerrain, defaultsGotGrounds, defaultsGroundsWanted,
     defaultsPlan, defaultsWithoutGrounds, takeDefaultsTerrain, writeDefaults, writeSpeed} from '../js/mission_edit.js';
 
 // Execute the production functions unchanged. The tab normally needs Electron, Vite
@@ -59,7 +59,7 @@ function harness() {
     const state = {items: [wp], writes: 0};
     const HOME = waypoint(0);
     HOME.setAlt(200);
-    const ctx = vm.createContext({toDisplayUnits, toFieldText, altitudeAfterMoveCm, carriesSpeed, writeDefaults, writeSpeed,
+    const ctx = vm.createContext({toDisplayUnits, toFieldText, altitudeAfterMoveCm, altitudeFlown, carriesSpeed, writeDefaults, writeSpeed,
         // the defaults' planning, moved from the tab into the edit module
         defaultsPlan, defaultsGroundsWanted, defaultsAltitudeNeedsTerrain, takeDefaultsTerrain, defaultsGotGrounds,
         defaultsWithoutGrounds, MISSION_UNIT_ALT: 'cm', MISSION_UNIT_SPEED: 'cms', $, HOME, homeMarkers: [{}], homeElevationPosition: null,
@@ -210,6 +210,25 @@ test('a second drag supersedes an outstanding terrain response', async () => {
     await first;
     assert.equal(wp.getAlt(), 36000);
     assert.equal(state.writes, 1);
+});
+
+test('a dragged SET_POI keeps its stored altitude: not moved with the ground, not raised', async () => {
+    const {ctx, wp, state} = harness();
+    wp.setAction(5); wp.setP3(1); wp.setAlt(26000);
+    wp.getElevation = async () => 300;
+    let checked = 0;
+    ctx.checkAltElevSanity = (_, alt) => {checked++; return alt + 100000;};
+    await ctx.settleDraggedWaypoint(wp, false);
+    assert.equal(wp.getAlt(), 26000);
+    assert.equal(checked, 0);
+    assert.equal(state.writes, 1);
+
+    // The same drag on a WAYPOINT follows the ground and is checked, as before.
+    const flown = harness();
+    flown.wp.setP3(1); flown.wp.setAlt(26000);
+    flown.wp.getElevation = async () => 300;
+    await flown.ctx.settleDraggedWaypoint(flown.wp, false);
+    assert.equal(flown.wp.getAlt(), 36000);
 });
 
 test('LAND approach converts through landing terrain and does not jump on an unchanged-ground drag', () => {

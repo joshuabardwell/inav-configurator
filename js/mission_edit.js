@@ -198,6 +198,18 @@ export function shownParameters(action) {
     return { p1: labels.parameter1 !== '', p2: labels.parameter2 !== '', p3: labels.parameter3 !== '' };
 }
 
+/* Whether a waypoint of this type flies to an altitude of its own, so that its altitude,
+   datum and ground clearance are shown, judged and drawn: WAYPOINT, POSHOLD_UNLIM,
+   POSHOLD_TIME and LAND. False for a SET_POI: the firmware takes only the bearing to the
+   point (navigation.c, NAV_POS_UPDATE_BEARING) and never flies to it, so its altitude is
+   kept as stored but not shown or changed. False also for an option row (JUMP, SET_HEAD,
+   RTH), which has no altitude field. */
+export function altitudeFlown(action) {
+    const type = Number(action);
+    return type === MWNP.WPTYPE.WAYPOINT || type === MWNP.WPTYPE.POSHOLD_UNLIM
+        || type === MWNP.WPTYPE.POSHOLD_TIME || type === MWNP.WPTYPE.LAND;
+}
+
 /* p1 and p2 after a waypoint's type changed from oldAction to newAction. The
    speed moves with the type between WAYPOINT (p1) and POSHOLD_TIME (p2), where
    the hold time starts at 0. A SET_POI, POSHOLD_TIME or LAND otherwise starts
@@ -384,7 +396,7 @@ export function writeSpeed(wp, speedCms) {
 export function endsBelowGround(wp, index, plan) {
     // A point of interest marks a place on the ground for the camera to look at; the
     // aircraft never flies to it, and the save leaves its altitude alone.
-    if (wp.getAction() == MWNP.WPTYPE.SET_POI) return false;
+    if (!altitudeFlown(wp.getAction())) return false;
 
     let groundCm = null;
     if (plan.terrainCm) {
@@ -420,7 +432,7 @@ export function writeDefaults(wp, index, plan, defaults) {
 
     // A POI's altitude is not flown, so the default is not forced onto it. On sea
     // level the default measures from the terrain under this waypoint.
-    if (plan.applyAlt && wp.getAction() != MWNP.WPTYPE.SET_POI) {
+    if (plan.applyAlt && altitudeFlown(wp.getAction())) {
         const wpAbsolute = isSeaLevel(wp.getP3());
         wp.setAlt(wpAbsolute ? Math.round(plan.terrainCm[index] + defaults.alt) : defaults.alt);
     }

@@ -108,7 +108,7 @@ import { TurnMode, routeTurnSweeps, turnGround } from './../js/mission_turn.js';
 import { missionFromXml, missionToXml, parseMissionXml } from './../js/mission_file.js';
 import { altitudeOnDatumCm, landingApproachOnDatum } from './../js/mission_datum.js';
 import {
-    altitudeAfterMoveCm, altitudeFromClearanceCm, carriesSpeed, defaultsAltitudeNeedsTerrain, defaultsGotGrounds,
+    altitudeAfterMoveCm, altitudeFlown, altitudeFromClearanceCm, carriesSpeed, defaultsAltitudeNeedsTerrain, defaultsGotGrounds,
     defaultsGroundsWanted, defaultsPlan, defaultsTerrainM, defaultsWithoutGrounds, deleteCheck, dropWithAttached, isBitSet,
     keepAboveGround, newWaypointFields, optionP1FromField, optionP2FromField, optionRowDefaults,
     parametersAfterTypeChange, parseTypedNumber, pointParameterFromText, pointParameterLabels, setBit, switchDatum,
@@ -848,6 +848,8 @@ function convertCentimetersToMeters(val) {
 function wpListLabel(wp) {
     const typeNames = {1: 'Waypoint', 2: 'PH_UNLIM', 3: 'PH_TIME', 4: 'RTH', 5: 'POI', 6: 'JUMP', 7: 'HEAD', 8: 'Land'};
     const type = typeNames[wp.getAction()] || ('Type ' + wp.getAction());
+    // A SET_POI's altitude is not flown, so the list does not show it.
+    if (!altitudeFlown(wp.getAction())) return (wp.getLayerNumber() + 1) + ' · ' + type;
     const converted = toDisplayUnits(wp.getAlt(), MISSION_UNIT_ALT);
     // Without a unit system the list keeps the metres it showed before.
     const altitude = converted.multiplier === 1 ? convertCentimetersToMeters(wp.getAlt()) + ' m'
@@ -2473,6 +2475,13 @@ function iconKey(filename) {
     // Reinit Jquery Form
     //
     /////////////////////////////////////////////
+    /* The altitude row and the ground distance, shown only for a type that flies to its own
+       altitude (mission_edit.altitudeFlown): a SET_POI keeps its stored altitude, unseen. */
+    function showAltitudeRows(wp) {
+        const flown = !!wp && altitudeFlown(wp.getAction());
+        $('#pointAltClass, #groundClearanceAtWP').toggle(flown);
+    }
+
     function clearEditForm() {
         $('#pointLat').val('');
         $('#pointLon').val('');
@@ -4905,8 +4914,10 @@ function iconKey(filename) {
                 $('#elevationValueAtWP').text(elevationAtWP);
                 showElevationSource(wp);
                 rememberTerrain(wp, elevationAtWP);
-                const returnAltitude = checkAltElevSanity(false, wp.getAlt(), elevationAtWP, P3Value);
-                wp.setAlt(returnAltitude);
+                // A SET_POI's altitude is not flown: it is kept as stored, never raised.
+                if (altitudeFlown(wp.getAction())) {
+                    wp.setAlt(checkAltElevSanity(false, wp.getAlt(), elevationAtWP, P3Value));
+                }
 
                 approachWp.setIsSeaLevelRef(missionControlTab.isBitSet(P3Value, MWNP.P3.ALT_TYPE) ? 1 : 0);
                 $('#wpApproachAlt').val(altitudeToDisplay(approachWp.getApproachAltAsl()));
@@ -4918,7 +4929,7 @@ function iconKey(filename) {
             })().catch(err => console.error('Failed to update waypoint elevation:', err));
         }
         $('#elevationAtWP').fadeIn();
-        $('#groundClearanceAtWP').fadeIn();
+        showAltitudeRows(selectedMarker);
 
         $('#altitudeInMeters').text(altitudeReadout(selectedMarker.getAlt()));
         $('#pointLon').val(Math.round(coord[0] * 10000000) / 10000000);
@@ -5511,9 +5522,12 @@ function iconKey(filename) {
         }
         rememberTerrain(wp, elevationAtWP);
 
-        wp.setAlt(altitudeAfterMoveCm(wp.getAlt(), missionControlTab.isBitSet(wp.getP3(), MWNP.P3.ALT_TYPE),
-            groundBeforeCm, elevationAtWP));
-        wp.setAlt(checkAltElevSanity(false, wp.getAlt(), elevationAtWP, wp.getP3()));
+        // A SET_POI's altitude is not flown: a move keeps it as stored.
+        if (altitudeFlown(wp.getAction())) {
+            wp.setAlt(altitudeAfterMoveCm(wp.getAlt(), missionControlTab.isBitSet(wp.getP3(), MWNP.P3.ALT_TYPE),
+                groundBeforeCm, elevationAtWP));
+            wp.setAlt(checkAltElevSanity(false, wp.getAlt(), elevationAtWP, wp.getP3()));
+        }
 
         settleLandingApproach(wp, elevationAtWP);
 
@@ -6680,9 +6694,23 @@ function iconKey(filename) {
                 // Terrain options only mean something on a waypoint the aircraft flies to.
                 selectedMarker.setP3(p3AfterTypeChange(selectedMarker.getAction(), selectedMarker.getP3()));
                 syncTerrainControls(selectedMarker);
+                showAltitudeRows(selectedMarker);
                 mission.updateWaypoint(selectedMarker);
                 mission.update(singleMissionActive());
                 redrawLayer();
+
+                // A SET_POI kept its altitude unseen and unchecked. Turned into a type that
+                // flies to it, that altitude is shown again and checked against the ground,
+                // as selecting a waypoint does.
+                if (!altitudeFlown(previousAction) && altitudeFlown(selectedMarker.getAction())) {
+                    const wp = selectedMarker;
+                    const elevationAtWP = await wp.getElevation(globalSettings);
+                    if (selectedMarker !== wp || !altitudeFlown(wp.getAction())) return;
+                    wp.setAlt(checkAltElevSanity(false, wp.getAlt(), elevationAtWP, wp.getP3()));
+                    mission.updateWaypoint(wp);
+                    renderWaypointSelect();
+                    plotElevation();
+                }
             }
         });
 
@@ -8214,13 +8242,15 @@ function iconKey(filename) {
                 const elevationAtWP = await selectedMarker.getElevation(globalSettings);
                 $('#elevationValueAtWP').text(elevationAtWP);
                 showElevationSource(selectedMarker);
-                const returnAltitude = checkAltElevSanity(false, selectedMarker.getAlt(), elevationAtWP, P3Value);
-                selectedMarker.setAlt(returnAltitude);
+                // A SET_POI's altitude is not flown: it is kept as stored, never raised.
+                if (altitudeFlown(selectedMarker.getAction())) {
+                    selectedMarker.setAlt(checkAltElevSanity(false, selectedMarker.getAlt(), elevationAtWP, P3Value));
+                }
                 plotElevation();
             })();
 
             $('#elevationAtWP').fadeIn();
-            $('#groundClearanceAtWP').fadeIn();
+            showAltitudeRows(selectedMarker);
 
             $('#altitudeInMeters').text(altitudeReadout(selectedMarker.getAlt()));
             $('#pointLon').val(Math.round(coord[0] * 10000000) / 10000000);
