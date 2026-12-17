@@ -6707,6 +6707,8 @@ function iconKey(filename) {
                     const elevationAtWP = await wp.getElevation(globalSettings);
                     if (selectedMarker !== wp || !altitudeFlown(wp.getAction())) return;
                     wp.setAlt(checkAltElevSanity(false, wp.getAlt(), elevationAtWP, wp.getP3()));
+                    $('#pointAlt').val(altitudeToDisplay(wp.getAlt()));
+                    $('#altitudeInMeters').text(altitudeReadout(wp.getAlt()));
                     mission.updateWaypoint(wp);
                     renderWaypointSelect();
                     plotElevation();
