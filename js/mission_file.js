@@ -97,7 +97,9 @@ export function missionFromXml(result) {
                             } else if (attr.match(/lon/i)) {
                                 point.lon = Math.round(parseFloat(node.$[attr]) * 10000000);
                             } else if (attr.match(/alt/i)) {
-                                point.alt = (parseInt(node.$[attr]) * 100);
+                                // metres with a fraction, as missionToXml writes them: parseInt
+                                // here lost the centimetres of every altitude on a save and load
+                                point.alt = Math.round(parseFloat(node.$[attr]) * 100);
                             } else if (attr.match(/parameter1/i)) {
                                 point.p1 = parseInt(node.$[attr]);
                             } else if (attr.match(/parameter2/i)) {

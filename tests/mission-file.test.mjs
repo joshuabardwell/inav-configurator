@@ -139,7 +139,7 @@ describe('the reader matches names loosely, as mwp files differ', () => {
         assert.deepEqual(Object.keys(data.center), ['lon', 'zoom', 'lat'], 'keys in the order the file gives them');
         assert.deepEqual(data.home, { lon: 33333333, lat: -44444444 });
         const [first, second, third] = data.items;
-        assert.deepEqual(first, { number: 7, action: MWNP.WPTYPE.POSHOLD_UNLIM, lat: 10000000, lon: 20000001, alt: 1200,
+        assert.deepEqual(first, { number: 7, action: MWNP.WPTYPE.POSHOLD_UNLIM, lat: 10000000, lon: 20000001, alt: 1290,
             p1: 3, p2: NaN, p3: -1, flag: 165, missionIdx: -1 });
         // "anomaly" holds "no"; an unknown action is 0; the rest keeps a new Waypoint's defaults.
         assert.deepEqual(second, { number: 5, action: 0, lat: 0, lon: 0, alt: 0, p1: 0, p2: 0, p3: 0, flag: 0, missionIdx: -1 });
@@ -215,6 +215,17 @@ describe('the writer', () => {
             items: [{ number: 1, action: 3, lat: 473700001, lon: -85400000, alt: 12345, p1: 1, p2: 2, p3: 3, flag: 0xA5 }] });
         assert.ok(xml.includes('<missionitem no="1" action="POSHOLD_TIME" lat="47.3700001" lon="-8.54" alt="123.45" ' +
             'parameter1="1" parameter2="2" parameter3="3" flag="165"/>'), xml);
+    });
+
+    test('an altitude keeps its centimetres through a save and a load', async () => {
+        // 60 m AGL over ground at 1234.56 m is 129456 cm; -1 cm and 1 cm are the smallest steps.
+        const values = [129456, 6012, 5999, 1, -1, -12345, 0, 10000];
+        const items = values.map((alt, i) => ({ number: i + 1, action: MWNP.WPTYPE.WAYPOINT, lat: 473700000, lon: 85400000,
+            alt, p1: 0, p2: 0, p3: 0, flag: i === values.length - 1 ? 0xA5 : 0 }));
+        const xml = missionToXml({ ...base, center: { lon: 0, lat: 0, zoom: 1 }, items });
+        assert.ok(xml.includes('alt="1294.56"'), xml);
+        const read = await readMissionFile(xml);
+        assert.deepEqual(read.items.map(item => item.alt), values);
     });
 
     test('a p3 with the AGL mark (bit 15) is read and written back unchanged, in either form', async () => {
