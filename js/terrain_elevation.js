@@ -212,7 +212,8 @@ function wrapLon(lon) {
 // 360 at 85–90°, mirrored south of the equator), so there the grid columns map
 // onto the tile's real width via copernicusColPlan(). The 3601st row/column
 // (the tile's south and east edges) belong to the south / east neighbour
-// tiles and are copied from them.
+// tiles and are copied from them; where a neighbour tile does not exist the
+// edge repeats the tile's own last row/column.
 export const COPERNICUS_BASE_URL = 'https://copernicus-dem-30m.s3.amazonaws.com';
 // Required verbatim by the Copernicus WorldDEM-30 licence (Art. 6). These must
 // be reproduced character-for-character wherever the derived .TER files are
@@ -379,10 +380,20 @@ function copernicusToInt16(v) {
     return r;
 }
 
-// East edge (grid column 3600) is the west column of the east neighbour.
+// East edge (grid column 3600) is the west column of the east neighbour. Where
+// that tile does not exist (sea, or land Copernicus withholds) the edge repeats
+// the cell's own last column: left at 0 it would slope the ground down to sea
+// level across the cell's last 30 m, and everything east of the cell reads this
+// column too (hgtElevation falls back to it).
 async function copernicusFillEastEdge(degLat, degLon, rowFrom, rowMainTo, imgCache, view, io) {
     const east = await openCopernicusImage(degLat, wrapLon(degLon + 1), imgCache, false, null, io);
-    if (!east) return;
+    if (!east) {
+        for (let r = rowFrom; r <= rowMainTo; r++) {
+            const off = (r * SRTM_GRID + COPERNICUS_GRID) * 2;
+            view.setInt16(off, view.getInt16(off - 2, false), false);
+        }
+        return;
+    }
     const [col] = await east.readRasters({ window: [0, rowFrom, 1, rowMainTo + 1] });
     for (let r = rowFrom; r <= rowMainTo; r++) {
         view.setInt16((r * SRTM_GRID + COPERNICUS_GRID) * 2, copernicusToInt16(col[r - rowFrom]), false);
@@ -392,22 +403,37 @@ async function copernicusFillEastEdge(degLat, degLon, rowFrom, rowMainTo, imgCac
 // South edge (grid row 3600) is the north row of the south neighbour, which
 // can sit in a different width band (e.g. N49 under an N50 tile), so its
 // columns map through its OWN width. Also fills the SE corner when asked.
+// Where the south tile does not exist the edge repeats the cell's own last row,
+// and a missing south-east tile leaves the corner at the higher of its two
+// neighbours on the edges (see copernicusFillEastEdge; the east edge is filled
+// first).
 async function copernicusFillSouthEdge(degLat, degLon, colFrom, colMainTo, withCorner, imgCache, view, io) {
     const south = degLat > -90 ? await openCopernicusImage(degLat - 1, degLon, imgCache, false, null, io) : null;
+    const rowOff = COPERNICUS_GRID * SRTM_GRID * 2;
     if (south) {
         const plan = copernicusColPlan(colFrom, colMainTo, south.getWidth());
         const [row] = await south.readRasters({ window: [plan.srcFrom, 0, plan.srcTo + 1, 1] });
-        let off = (COPERNICUS_GRID * SRTM_GRID + colFrom) * 2;
+        let off = rowOff + colFrom * 2;
         for (let k = 0; k < plan.left.length; k++) {
             view.setInt16(off, copernicusToInt16(copernicusSample(row, 0, plan, k)), false);
             off += 2;
         }
+    } else {
+        for (let c = colFrom; c <= colMainTo; c++) {
+            const off = rowOff + c * 2;
+            view.setInt16(off, view.getInt16(off - SRTM_GRID * 2, false), false);
+        }
     }
-    if (withCorner && degLat > -90) {
-        const southEast = await openCopernicusImage(degLat - 1, wrapLon(degLon + 1), imgCache, false, null, io);
+    if (withCorner) {
+        const southEast = degLat > -90
+            ? await openCopernicusImage(degLat - 1, wrapLon(degLon + 1), imgCache, false, null, io) : null;
+        const corner = rowOff + COPERNICUS_GRID * 2;
         if (southEast) {
             const [px] = await southEast.readRasters({ window: [0, 0, 1, 1] });
-            view.setInt16((COPERNICUS_GRID * SRTM_GRID + COPERNICUS_GRID) * 2, copernicusToInt16(px[0]), false);
+            view.setInt16(corner, copernicusToInt16(px[0]), false);
+        } else {
+            view.setInt16(corner, Math.max(view.getInt16(corner - 2, false),
+                view.getInt16(corner - SRTM_GRID * 2, false)), false);
         }
     }
 }

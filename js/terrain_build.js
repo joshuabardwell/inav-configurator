@@ -14,7 +14,9 @@ import { terrainDatFilename } from './terrain_ter.js';
 // Raise this whenever the bytes written for the same source data change (a fix
 // to the sampling, the packing or the edge handling). The terrain folder's index
 // records it per file, so files from an older generator can be told apart.
-export const TER_GENERATOR_VERSION = 1;
+// 2: an east or south edge whose neighbour tile does not exist repeats the cell's
+//    own last column or row (version 1 left it at 0 m).
+export const TER_GENERATOR_VERSION = 2;
 
 export const TerSource = Object.freeze({
     COPERNICUS: 'copernicus',
